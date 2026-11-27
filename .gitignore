@@ -13,6 +13,5 @@ src-tauri/gen
 .idea/
 
 # Local private docs
-REALESE.loca.md
-*.loca.md
+RELEASE.local.md
 *.local.md
