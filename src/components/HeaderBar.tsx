@@ -1,10 +1,13 @@
 import { For, Show, createEffect } from 'solid-js';
 import type { ViewMode } from '../types/ipc';
+import { isImeComposing } from '../lib/ui';
+import { ChevronLeftIcon, ClearIcon } from './Icons';
 
 interface HeaderBarProps {
   mode: ViewMode;
   query: string;
   onQueryChange: (q: string) => void;
+  onBack: () => void;
   splitTitle: string;
   canvasBadge: string;
   isStreaming: boolean;
@@ -17,6 +20,7 @@ interface HeaderBarProps {
   slotNames: string[];
   slotValues: Record<string, string>;
   focusedSlotIdx: number;
+  slotFocusTick: number;
   onSlotFocus: (idx: number) => void;
   onSlotChange: (name: string, val: string) => void;
   onSlotExitBack: () => void;
@@ -28,13 +32,32 @@ export function HeaderBar(props: HeaderBarProps) {
   let slotInputEls: HTMLInputElement[] = [];
 
   createEffect(() => {
+    void props.slotFocusTick;
     if (props.mode === 'slots') {
       const idx = props.focusedSlotIdx;
       queueMicrotask(() => {
-        slotInputEls[idx]?.focus();
+        const el = slotInputEls[idx];
+        el?.focus();
+        el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       });
     }
   });
+
+  const renderClearBtn = () => (
+    <Show when={props.query.length > 0}>
+      <button
+        type="button"
+        class="header-clear-btn"
+        tabIndex={-1}
+        title="Clear (Esc)"
+        aria-label="Clear query"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => props.onQueryChange('')}
+      >
+        <ClearIcon />
+      </button>
+    </Show>
+  );
 
   return (
     <header class="header-bar">
@@ -49,10 +72,20 @@ export function HeaderBar(props: HeaderBarProps) {
           value={props.query}
           onInput={(e) => props.onQueryChange(e.currentTarget.value)}
         />
+        {renderClearBtn()}
       </Show>
 
       <Show when={props.mode === 'split'}>
-        <span class="header-capsule">{props.splitTitle}</span>
+        <button
+          type="button"
+          class="header-capsule header-capsule-btn"
+          tabIndex={-1}
+          title="Back to search (Esc)"
+          onClick={props.onBack}
+        >
+          <ChevronLeftIcon />
+          <span>{props.splitTitle}</span>
+        </button>
         <input
           ref={props.inputRef}
           class="header-input"
@@ -63,26 +96,32 @@ export function HeaderBar(props: HeaderBarProps) {
           value={props.query}
           onInput={(e) => props.onQueryChange(e.currentTarget.value)}
         />
+        {renderClearBtn()}
       </Show>
 
       <Show when={props.mode === 'canvas'}>
-        <span class="header-capsule">{props.canvasBadge}</span>
-        <Show
-          when={!props.isStreaming}
-          fallback={
-            <div style={{ flex: 1 }} />
-          }
+        <button
+          type="button"
+          class="header-capsule header-capsule-btn"
+          tabIndex={-1}
+          title={props.isStreaming ? 'Stop streaming (Esc)' : 'Back to search (Esc)'}
+          onClick={props.onBack}
         >
+          <ChevronLeftIcon />
+          <span>{props.canvasBadge}</span>
+        </button>
+        <Show when={!props.isStreaming} fallback={<div style={{ flex: 1 }} />}>
           <input
             ref={props.inputRef}
             class="header-input followup"
             type="text"
             spellcheck={false}
             autocomplete="off"
-            placeholder="Type follow-up instruction and press ↵…"
+            placeholder="Follow-up instruction (↵ to send, empty ↵ to copy)…"
             value={props.followup}
             onInput={(e) => props.onFollowupChange(e.currentTarget.value)}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === 'Enter' && !e.metaKey && props.followup.trim().length > 0) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -100,7 +139,16 @@ export function HeaderBar(props: HeaderBarProps) {
       </Show>
 
       <Show when={props.mode === 'uninstall'}>
-        <span class="header-capsule">Uninstall</span>
+        <button
+          type="button"
+          class="header-capsule header-capsule-btn"
+          tabIndex={-1}
+          title="Back to search (Esc)"
+          onClick={props.onBack}
+        >
+          <ChevronLeftIcon />
+          <span>Uninstall</span>
+        </button>
         <input
           ref={props.inputRef}
           class="header-input"
@@ -111,24 +159,48 @@ export function HeaderBar(props: HeaderBarProps) {
           value={props.query}
           onInput={(e) => props.onQueryChange(e.currentTarget.value)}
         />
+        {renderClearBtn()}
       </Show>
 
       <Show when={props.mode === 'settings'}>
-        <span class="header-capsule">Settings (Beck)</span>
-        <span class="header-capsule-muted" style={{ 'font-size': '12.5px' }}>
-          Saved to ~/.config/beck/config.toml
-        </span>
+        <button
+          type="button"
+          class="header-capsule header-capsule-btn"
+          tabIndex={-1}
+          title="Back to search (Esc)"
+          onClick={props.onBack}
+        >
+          <ChevronLeftIcon />
+          <span>Settings (Beck)</span>
+        </button>
+        <span class="header-subtitle">~/.config/beck/config.toml</span>
       </Show>
 
       <Show when={props.mode === 'stats'}>
-        <span class="header-capsule">Stats &amp; Wrapped</span>
-        <span class="header-capsule-muted" style={{ 'font-size': '12.5px' }}>
-          Local-first telemetry in ~/Library/Application Support/beck/state.db
-        </span>
+        <button
+          type="button"
+          class="header-capsule header-capsule-btn"
+          tabIndex={-1}
+          title="Back to search (Esc)"
+          onClick={props.onBack}
+        >
+          <ChevronLeftIcon />
+          <span>Stats &amp; Wrapped</span>
+        </button>
+        <span class="header-subtitle">Local-first telemetry · state.db</span>
       </Show>
 
       <Show when={props.mode === 'slots'}>
-        <span class="header-capsule">{props.slotTitle}</span>
+        <button
+          type="button"
+          class="header-capsule header-capsule-btn"
+          tabIndex={-1}
+          title="Back to search (Esc)"
+          onClick={props.onSlotExitBack}
+        >
+          <ChevronLeftIcon />
+          <span>{props.slotTitle}</span>
+        </button>
         <div class="slots-row">
           <For each={props.slotNames}>
             {(name, i) => (
@@ -150,6 +222,7 @@ export function HeaderBar(props: HeaderBarProps) {
                   onFocus={() => props.onSlotFocus(i())}
                   onInput={(e) => props.onSlotChange(name, e.currentTarget.value)}
                   onKeyDown={(e) => {
+                    if (isImeComposing(e)) return;
                     if (e.key === 'Tab') {
                       e.preventDefault();
                       e.stopPropagation();

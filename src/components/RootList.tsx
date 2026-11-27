@@ -1,36 +1,26 @@
-import { For, Show, createEffect, createSignal } from 'solid-js';
+import { For, Show, createEffect, onCleanup } from 'solid-js';
 import type { CalcResult, FallbackRow, ProjectedItem } from '../types/ipc';
 import { assetUrl } from '../lib/tauri';
-import { ArrowRightIcon, KindIcon } from './Icons';
-
-function AppIconImg(props: { src: string; kind: ProjectedItem['kind'] }) {
-  const [failed, setFailed] = createSignal(false);
-  return (
-    <Show when={!failed()} fallback={<KindIcon kind={props.kind} />}>
-      <img
-        class="row-app-icon"
-        src={props.src}
-        alt=""
-        draggable={false}
-        onError={() => setFailed(true)}
-      />
-    </Show>
-  );
-}
+import { createPointerMoveGuard, createScrollIndicator } from '../lib/ui';
+import { AppIconImg, ArrowRightIcon, KindIcon } from './Icons';
 
 interface RootListProps {
   calc: CalcResult | null;
   items: ProjectedItem[];
   fallbackRows: FallbackRow[];
+  isPortMode: boolean;
+  query: string;
   selectedIndex: number;
   cmdHeld: boolean;
+  dimmed?: boolean;
   onSelect: (idx: number) => void;
   onExecuteIndex: (idx: number, secondary: boolean) => void;
 }
 
 export function RootList(props: RootListProps) {
   let listRef: HTMLDivElement | undefined;
-  let scrollTimer: number | undefined;
+  const pointerGuard = createPointerMoveGuard();
+  const scrollInd = createScrollIndicator();
 
   const hasCalc = () => props.calc !== null;
 
@@ -43,22 +33,24 @@ export function RootList(props: RootListProps) {
     }
   });
 
-  const handleScroll = () => {
-    if (!listRef) return;
-    listRef.classList.add('is-scrolling');
-    window.clearTimeout(scrollTimer);
-    scrollTimer = window.setTimeout(() => listRef?.classList.remove('is-scrolling'), 450);
-  };
+  onCleanup(() => scrollInd.dispose());
 
   return (
-    <div ref={listRef} class="root-list scroll-area" onScroll={handleScroll}>
+    <div
+      ref={listRef}
+      class="root-list scroll-area"
+      classList={{ dimmed: !!props.dimmed }}
+      onScroll={() => scrollInd.onScroll(listRef)}
+    >
       <Show when={props.calc}>
         {(calc) => (
           <div
             data-row-idx="0"
             class="calc-card"
             classList={{ selected: props.selectedIndex === 0 }}
-            onMouseEnter={() => props.onSelect(0)}
+            onMouseMove={(e) => {
+              if (pointerGuard.moved(e)) props.onSelect(0);
+            }}
             onClick={(e) => props.onExecuteIndex(0, e.metaKey)}
           >
             <div class="calc-side">
@@ -71,7 +63,12 @@ export function RootList(props: RootListProps) {
               <ArrowRightIcon />
             </div>
             <div class="calc-side right">
-              <div class="calc-result tabular">{calc().result_primary}</div>
+              <div class="calc-result-row">
+                <div class="calc-result tabular">{calc().result_primary}</div>
+                <Show when={props.cmdHeld}>
+                  <span class="row-cmd-index tabular">⌘1</span>
+                </Show>
+              </div>
               <Show when={calc().detail_secondary}>
                 {(detail) => <div class="calc-detail tabular">{detail()}</div>}
               </Show>
@@ -89,7 +86,9 @@ export function RootList(props: RootListProps) {
               data-row-idx={rowIndex()}
               class="list-row"
               classList={{ selected: props.selectedIndex === rowIndex() }}
-              onMouseEnter={() => props.onSelect(rowIndex())}
+              onMouseMove={(e) => {
+                if (pointerGuard.moved(e)) props.onSelect(rowIndex());
+              }}
               onClick={(e) => props.onExecuteIndex(rowIndex(), e.metaKey)}
             >
               <div class="row-icon-slot">
@@ -123,6 +122,11 @@ export function RootList(props: RootListProps) {
                   when={props.cmdHeld && rowIndex() < 8}
                   fallback={
                     <>
+                      <Show when={item.arg_slots.length > 0}>
+                        <span class="row-slot-badge tabular" title={`Parameters: ${item.arg_slots.join(', ')}`}>
+                          ⇥ {item.arg_slots.length}
+                        </span>
+                      </Show>
                       <Show when={item.pinned_alias}>
                         {(alias) => <span class="row-alias-badge">{alias()}</span>}
                       </Show>
@@ -138,6 +142,14 @@ export function RootList(props: RootListProps) {
         }}
       </For>
 
+      <Show when={props.isPortMode && props.items.length === 0}>
+        <div class="list-empty-state tabular">
+          {props.query.trim().length > 1
+            ? `No listening process matching ${props.query.trim()}`
+            : 'No listening TCP/UDP ports detected'}
+        </div>
+      </Show>
+
       <Show when={props.fallbackRows.length > 0}>
         <For each={props.fallbackRows}>
           {(row, i) => (
@@ -145,7 +157,9 @@ export function RootList(props: RootListProps) {
               data-row-idx={i()}
               class="list-row"
               classList={{ selected: props.selectedIndex === i() }}
-              onMouseEnter={() => props.onSelect(i())}
+              onMouseMove={(e) => {
+                if (pointerGuard.moved(e)) props.onSelect(i());
+              }}
               onClick={() => props.onExecuteIndex(i(), false)}
             >
               <div class="row-icon-slot">
@@ -156,7 +170,12 @@ export function RootList(props: RootListProps) {
                 <span class="row-subtitle">{row.subtitle}</span>
               </div>
               <div class="row-meta-right">
-                <span class="row-type-badge">{row.badge}</span>
+                <Show
+                  when={props.cmdHeld && i() < 8}
+                  fallback={<span class="row-type-badge">{row.badge}</span>}
+                >
+                  <span class="row-cmd-index tabular">⌘{i() + 1}</span>
+                </Show>
               </div>
             </div>
           )}

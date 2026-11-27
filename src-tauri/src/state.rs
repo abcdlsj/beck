@@ -1795,7 +1795,7 @@ impl BeckDaemon {
                 actions.push(SecondaryAction {
                     id: "delete".into(),
                     title: "Delete from History".into(),
-                    shortcut: Some("⌫".into()),
+                    shortcut: Some("⌘⌫".into()),
                     danger: true,
                 });
             }
@@ -1887,7 +1887,7 @@ impl BeckDaemon {
                             actions.push(SecondaryAction {
                                 id: "copy_path".into(),
                                 title: "Copy File Path".into(),
-                                shortcut: None,
+                                shortcut: Some("⌘⇧C".into()),
                                 danger: false,
                             });
                             actions.push(SecondaryAction {
@@ -1922,7 +1922,7 @@ impl BeckDaemon {
                     actions.push(SecondaryAction {
                         id: "open_config".into(),
                         title: "Open config.toml".into(),
-                        shortcut: Some("⌘,".into()),
+                        shortcut: None,
                         danger: false,
                     });
                 }

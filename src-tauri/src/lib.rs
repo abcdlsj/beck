@@ -615,6 +615,14 @@ fn open_config_file(app: AppHandle, daemon: State<'_, Arc<BeckDaemon>>) -> Resul
 }
 
 #[tauri::command]
+fn copy_text_silent(daemon: State<'_, Arc<BeckDaemon>>, text: String) -> Result<(), String> {
+    daemon
+        .platform
+        .write_clipboard_text(&text)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_settings(daemon: State<'_, Arc<BeckDaemon>>) -> SettingsSnapshot {
     daemon.get_settings()
 }
@@ -760,6 +768,7 @@ pub fn run() {
             panel_ready_flush,
             set_panel_theme,
             open_config_file,
+            copy_text_silent,
             get_settings,
             update_settings,
             get_usage_stats,
