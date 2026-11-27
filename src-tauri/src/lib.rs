@@ -582,8 +582,9 @@ pub fn run() {
 
     let daemon = BeckDaemon::init().expect("failed to initialize beck daemon");
     let daemon_setup = Arc::clone(&daemon);
+    let daemon_events = Arc::clone(&daemon);
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(daemon)
         .setup(move |app| {
             // Hide dock icon (LSUIElement accessory app) so panel never switches Spaces
@@ -628,6 +629,12 @@ pub fn run() {
             set_panel_theme,
             open_config_file,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running beck");
+        .build(tauri::generate_context!())
+        .expect("error while building beck");
+
+    app.run(move |app_handle, event| {
+        if let tauri::RunEvent::Reopen { .. } = event {
+            daemon_events.show_panel(app_handle);
+        }
+    });
 }

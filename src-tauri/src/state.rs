@@ -151,6 +151,7 @@ pub struct BeckDaemon {
     pub paths: BeckPaths,
     pub platform: Arc<MacPlatform>,
     pub db: Arc<StateDb>,
+    pub rt: tokio::runtime::Handle,
     pub workspace: RwLock<LoadedWorkspaceConfig>,
     pub rates: RwLock<ExchangeRates>,
     pub apps: RwLock<Vec<AppInfo>>,
@@ -202,15 +203,17 @@ impl BeckDaemon {
             search.set_frecency(frec);
         }
 
+        let rt = tauri::async_runtime::handle().inner().clone();
         let daemon = Arc::new(Self {
             paths,
             platform,
             db,
+            rt: rt.clone(),
             workspace: RwLock::new(loaded),
             rates: RwLock::new(rates),
             apps: RwLock::new(Vec::new()),
             search: RwLock::new(search),
-            runner: Arc::new(StreamRunner::new()),
+            runner: Arc::new(StreamRunner::with_runtime(rt)),
             context: RwLock::new(HarvestedContext::default()),
             clipboard_blacklist: Arc::new(RwLock::new(blacklist)),
             active_ports: RwLock::new(Vec::new()),
@@ -262,6 +265,7 @@ impl BeckDaemon {
             let d = Arc::clone(self);
             let handle = app_handle.clone();
             let debouncer = GitSyncDebouncer::spawn(
+                &self.rt,
                 self.paths.config_dir.clone(),
                 Arc::new(move || d.workspace.read().config.sync.git.clone()),
                 move |res| match res {
@@ -1035,7 +1039,7 @@ impl BeckDaemon {
         collect_script_items: bool,
     ) {
         let d = Arc::clone(self);
-        tokio::spawn(async move {
+        self.rt.spawn(async move {
             while let Some(ev) = rx.recv().await {
                 if collect_script_items
                     && let StreamEvent::ScriptItem { ref item, .. } = ev
@@ -1455,7 +1459,7 @@ impl BeckDaemon {
             return;
         }
         let d = Arc::clone(self);
-        tokio::spawn(async move {
+        self.rt.spawn(async move {
             let res = match d.build_s3_engine() {
                 Ok(Some(engine)) => engine.sync_once(&d.db).await,
                 Ok(None) => return,

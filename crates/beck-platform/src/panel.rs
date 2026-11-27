@@ -182,8 +182,8 @@ mod mac {
             return;
         }
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
+        win.makeKeyAndOrderFront(None);
         win.orderFrontRegardless();
-        win.makeKeyWindow();
     }
 
     /// Hides the panel immediately without destroying the WebView instance.

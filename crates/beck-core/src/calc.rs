@@ -1002,6 +1002,7 @@ mod tests {
         assert!(jwt_res.warning.as_deref().unwrap_or("").contains("EXPIRED"));
 
         let elapsed = start.elapsed();
-        assert!(elapsed.as_millis() < 10, "calc suite took {:?}", elapsed);
+        let budget_ms = if cfg!(debug_assertions) { 100 } else { 5 };
+        assert!(elapsed.as_millis() < budget_ms, "calc suite took {:?}", elapsed);
     }
 }

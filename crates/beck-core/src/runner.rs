@@ -80,10 +80,19 @@ pub struct StreamRunner {
     root_token: CancellationToken,
     active_token: Mutex<Option<CancellationToken>>,
     http: reqwest::Client,
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl StreamRunner {
     pub fn new() -> Self {
+        Self::new_inner(None)
+    }
+
+    pub fn with_runtime(handle: tokio::runtime::Handle) -> Self {
+        Self::new_inner(Some(handle))
+    }
+
+    fn new_inner(runtime: Option<tokio::runtime::Handle>) -> Self {
         let http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()
@@ -92,6 +101,18 @@ impl StreamRunner {
             root_token: CancellationToken::new(),
             active_token: Mutex::new(None),
             http,
+            runtime,
+        }
+    }
+
+    fn spawn_bg<F>(&self, fut: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        if let Some(ref handle) = self.runtime {
+            handle.spawn(fut);
+        } else {
+            tokio::spawn(fut);
         }
     }
 
@@ -152,7 +173,7 @@ impl StreamRunner {
         });
 
         let runner_ref = Arc::clone(self);
-        tokio::spawn(async move {
+        self.spawn_bg(async move {
             let started = Instant::now();
             let result = if provider.kind == "cli" {
                 run_cli_pipe(
@@ -234,7 +255,7 @@ impl StreamRunner {
         });
 
         let runner_ref = Arc::clone(self);
-        tokio::spawn(async move {
+        self.spawn_bg(async move {
             let started = Instant::now();
             let res = run_script_process(&run_id, &script, &args, stdin_payload, token.clone(), &tx).await;
             match res {

@@ -96,6 +96,7 @@ pub struct GitSyncDebouncer {
 
 impl GitSyncDebouncer {
     pub fn spawn<F>(
+        runtime: &tokio::runtime::Handle,
         config_dir: PathBuf,
         cfg_provider: Arc<dyn Fn() -> GitSyncConfig + Send + Sync>,
         on_status: F,
@@ -105,7 +106,7 @@ impl GitSyncDebouncer {
     {
         let notify = Arc::new(Notify::new());
         let waiter = Arc::clone(&notify);
-        tokio::spawn(async move {
+        runtime.spawn(async move {
             loop {
                 waiter.notified().await;
                 let debounce = cfg_provider().debounce_secs.max(1);
