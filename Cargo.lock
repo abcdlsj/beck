@@ -145,6 +145,7 @@ dependencies = [
  "beck-sync",
  "chrono",
  "parking_lot",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tauri",
@@ -153,6 +154,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

@@ -978,6 +978,8 @@ mod tests {
     #[test]
     fn inline_calc_covers_all_developer_tools_under_budget() {
         let rates = ExchangeRates::default();
+        // Warm up one-time OS local timezone table before benchmarking steady-state latency
+        let _ = Local::now();
         let start = Instant::now();
 
         assert_eq!(evaluate_inline("(12 + 8) * 3", &rates).unwrap().result_primary, "60");

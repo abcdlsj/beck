@@ -1,0 +1,95 @@
+import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type {
+  BootstrapState,
+  ExecuteResponse,
+  FooterFeedbackEvent,
+  RootQueryResponse,
+  SecondaryAction,
+  SplitListItem,
+  SplitPreviewResponse,
+  StreamEvent,
+  WakePayload,
+} from '../types/ipc';
+
+export function assetUrl(path: string | null): string | null {
+  if (!path) return null;
+  try {
+    return convertFileSrc(path);
+  } catch {
+    return null;
+  }
+}
+
+export const api = {
+  getBootstrapState: () => invoke<BootstrapState>('get_bootstrap_state'),
+  queryRoot: (query: string) => invoke<RootQueryResponse>('query_root', { query }),
+  executeRootItem: (
+    itemId: string,
+    secondary: boolean,
+    manualArgs?: Record<string, string>,
+    rawQuery?: string,
+  ) =>
+    invoke<ExecuteResponse>('execute_root_item', {
+      itemId,
+      secondary,
+      manualArgs: manualArgs ?? null,
+      rawQuery: rawQuery ?? null,
+    }),
+  executeCalcAction: (value: string, inject: boolean) =>
+    invoke<string>('execute_calc_action', { value, inject }),
+  executeFallback: (kind: 'web' | 'ai', query: string) =>
+    invoke<ExecuteResponse>('execute_fallback', { kind, query }),
+  querySplitItems: (source: string, query: string) =>
+    invoke<SplitListItem[]>('query_split_items', { source, query }),
+  getSplitPreview: (source: string, itemId: string) =>
+    invoke<SplitPreviewResponse | null>('get_split_preview', { source, itemId }),
+  executeSplitItem: (source: string, itemId: string, copyOnly: boolean) =>
+    invoke<string>('execute_split_item', { source, itemId, copyOnly }),
+  getSecondaryActions: (source: string, itemId: string) =>
+    invoke<SecondaryAction[]>('get_secondary_actions', { source, itemId }),
+  executeSecondaryAction: (
+    source: string,
+    itemId: string,
+    actionId: string,
+    extra?: string,
+  ) =>
+    invoke<string>('execute_secondary_action', {
+      source,
+      itemId,
+      actionId,
+      extra: extra ?? null,
+    }),
+  streamRetryOrFollowup: (
+    promptId: string,
+    previousOutput: string | null,
+    followupInstruction: string | null,
+    useFallback: boolean,
+  ) =>
+    invoke<ExecuteResponse>('stream_retry_or_followup', {
+      promptId,
+      previousOutput,
+      followupInstruction,
+      useFallback,
+    }),
+  streamFinishAction: (text: string, replaceSelection: boolean) =>
+    invoke<string>('stream_finish_action', { text, replaceSelection }),
+  cancelActiveStream: () => invoke<boolean>('cancel_active_stream'),
+  panelResize: (height: number) => invoke<void>('panel_resize', { height }),
+  panelHide: () => invoke<void>('panel_hide'),
+  panelReadyFlush: () => invoke<string>('panel_ready_flush'),
+  setPanelTheme: (dark: boolean) => invoke<void>('set_panel_theme', { dark }),
+  openConfigFile: () => invoke<void>('open_config_file'),
+};
+
+export function onWake(cb: (payload: WakePayload) => void): Promise<UnlistenFn> {
+  return listen<WakePayload>('beck:wake', (ev) => cb(ev.payload));
+}
+
+export function onStream(cb: (ev: StreamEvent) => void): Promise<UnlistenFn> {
+  return listen<StreamEvent>('beck:stream', (ev) => cb(ev.payload));
+}
+
+export function onFeedback(cb: (ev: FooterFeedbackEvent) => void): Promise<UnlistenFn> {
+  return listen<FooterFeedbackEvent>('beck:feedback', (ev) => cb(ev.payload));
+}

@@ -1,0 +1,1574 @@
+use anyhow::Result;
+use base64::Engine as _;
+use beck_core::blobs::BlobStore;
+use beck_core::calc::{CalcResult, ExchangeRates, evaluate_inline};
+use beck_core::catalog::{CatalogEntry, CatalogKind, CatalogPayload, ProjectedItem, SecondaryAction};
+use beck_core::color::{ParsedColor, parse_color};
+use beck_core::config::{
+    ConfigWatcher, LoadedWorkspaceConfig, PromptDef, PromptInputSource, PromptOutputMode,
+    ScriptMode,
+};
+use beck_core::db::{ClipboardEntry, ClipboardKind, StateDb, format_bytes};
+use beck_core::paths::BeckPaths;
+use beck_core::pinyin::{SearchIndexText, ShuangpinScheme};
+use beck_core::platform_api::{
+    AppInfo, HarvestedContext, PlatformApi, PortProcessInfo,
+};
+use beck_core::runner::{ScriptListItem, StreamEvent, StreamRunner};
+use beck_core::search::SearchEngine;
+use beck_core::template::{extract_arg_slots, render_template};
+use beck_platform::MacPlatform;
+use beck_platform::apps::AppDirectoryWatcher;
+use beck_platform::clipboard::{CapturedClipboard, ClipboardMonitor};
+use beck_platform::event_tap::{EventTapState, GlobalEventTap};
+use beck_sync::crypto::{KEY_LEN, generate_random_key};
+use beck_sync::git_sync::{GitSyncDebouncer, run_git_sync_once};
+use beck_sync::s3_sync::S3SyncEngine;
+use parking_lot::{Mutex, RwLock};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::mpsc;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BootstrapState {
+    pub theme: String,
+    pub hotkey: String,
+    pub config_path: String,
+    pub frontmost_app: Option<String>,
+    pub has_selection: bool,
+    pub selection_chars: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FallbackRow {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub subtitle: String,
+    pub badge: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RootQueryResponse {
+    pub calc: Option<CalcResult>,
+    pub items: Vec<ProjectedItem>,
+    pub fallback_rows: Vec<FallbackRow>,
+    pub is_port_mode: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExecuteResponse {
+    Done {
+        hide_panel: bool,
+        feedback: Option<String>,
+    },
+    EnterSplitInspector {
+        source: String,
+        title: String,
+    },
+    EnterInlineSlots {
+        item_id: String,
+        title: String,
+        slots: Vec<String>,
+    },
+    EnterStreamCanvas {
+        run_id: String,
+        prompt_id: String,
+        title: String,
+        context_badge: String,
+        provider_label: String,
+        output_mode: PromptOutputMode,
+        has_fallback: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SplitListItem {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub kind: String,
+    pub color_hex: Option<String>,
+    pub pinned: bool,
+    pub time_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "preview_type", rename_all = "snake_case")]
+pub enum SplitPreviewBody {
+    Text {
+        content: String,
+        language: Option<String>,
+    },
+    Markdown {
+        content: String,
+    },
+    Image {
+        data_uri: String,
+        width: u32,
+        height: u32,
+        size_label: String,
+    },
+    Color {
+        color: ParsedColor,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SplitPreviewMeta {
+    pub source_label: String,
+    pub time_label: String,
+    pub size_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SplitPreviewResponse {
+    pub id: String,
+    pub body: SplitPreviewBody,
+    pub meta: SplitPreviewMeta,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WakePayload {
+    pub theme: String,
+    pub prebuffered: String,
+    pub frontmost_app: Option<String>,
+    pub has_selection: bool,
+    pub selection_chars: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FooterFeedbackEvent {
+    pub message: String,
+    pub is_error: bool,
+}
+
+/// Core daemon state held in Tauri managed state.
+pub struct BeckDaemon {
+    pub paths: BeckPaths,
+    pub platform: Arc<MacPlatform>,
+    pub db: Arc<StateDb>,
+    pub workspace: RwLock<LoadedWorkspaceConfig>,
+    pub rates: RwLock<ExchangeRates>,
+    pub apps: RwLock<Vec<AppInfo>>,
+    pub search: RwLock<SearchEngine>,
+    pub runner: Arc<StreamRunner>,
+    pub context: RwLock<HarvestedContext>,
+    pub clipboard_blacklist: Arc<RwLock<HashSet<String>>>,
+    pub active_ports: RwLock<Vec<PortProcessInfo>>,
+    pub active_script_items: RwLock<Vec<ScriptListItem>>,
+    pub last_prompt_input: RwLock<HashMap<String, String>>,
+    pub event_tap_state: RwLock<Option<Arc<EventTapState>>>,
+    pub git_debouncer: RwLock<Option<GitSyncDebouncer>>,
+    _config_watcher: Mutex<Option<ConfigWatcher>>,
+    _app_watcher: Mutex<Option<AppDirectoryWatcher>>,
+    _clipboard_monitor: Mutex<Option<ClipboardMonitor>>,
+    _event_tap: Mutex<Option<GlobalEventTap>>,
+}
+
+impl BeckDaemon {
+    pub fn init() -> Result<Arc<Self>> {
+        let paths = BeckPaths::default_paths()?;
+        paths.seed_defaults_if_missing()?;
+
+        let blobs = BlobStore::new(paths.blobs_dir())?;
+        let node_id = hostname_node_id();
+        let db = Arc::new(StateDb::open(&paths.state_db(), blobs, node_id)?);
+
+        let loaded = LoadedWorkspaceConfig::load(&paths)?;
+        let _ = db.prune_expired_clipboard(
+            loaded.config.clipboard.retention_days,
+            loaded.config.clipboard.max_items,
+        );
+        let rates = ExchangeRates::load_or_default(&paths.rates_cache_file());
+        let blacklist: HashSet<String> = loaded
+            .config
+            .clipboard
+            .blacklist_bundle_ids
+            .iter()
+            .cloned()
+            .collect();
+
+        let platform = Arc::new(MacPlatform::new());
+
+        let mut search = SearchEngine::new();
+        if let Ok(aliases) = db.load_pinned_aliases() {
+            search.set_pinned_aliases(aliases);
+        }
+        if let Ok(frec) = db.load_all_frecency() {
+            search.set_frecency(frec);
+        }
+
+        let daemon = Arc::new(Self {
+            paths,
+            platform,
+            db,
+            workspace: RwLock::new(loaded),
+            rates: RwLock::new(rates),
+            apps: RwLock::new(Vec::new()),
+            search: RwLock::new(search),
+            runner: Arc::new(StreamRunner::new()),
+            context: RwLock::new(HarvestedContext::default()),
+            clipboard_blacklist: Arc::new(RwLock::new(blacklist)),
+            active_ports: RwLock::new(Vec::new()),
+            active_script_items: RwLock::new(Vec::new()),
+            last_prompt_input: RwLock::new(HashMap::new()),
+            event_tap_state: RwLock::new(None),
+            git_debouncer: RwLock::new(None),
+            _config_watcher: Mutex::new(None),
+            _app_watcher: Mutex::new(None),
+            _clipboard_monitor: Mutex::new(None),
+            _event_tap: Mutex::new(None),
+        });
+
+        daemon.rebuild_catalog();
+        Ok(daemon)
+    }
+
+    /// Starts background watchers, clipboard monitor, app discovery, Git debouncer, and CGEventTap.
+    pub fn start_background_services(self: &Arc<Self>, app_handle: AppHandle) {
+        // 1. Async initial application discovery (populates bilingual + icon cache without delaying startup)
+        {
+            let d = Arc::clone(self);
+            std::thread::Builder::new()
+                .name("beck-app-discovery".into())
+                .spawn(move || {
+                    if let Ok(found) = d.platform.discover_applications(&d.paths.icons_cache_dir()) {
+                        *d.apps.write() = found;
+                        d.rebuild_catalog();
+                    }
+                })
+                .ok();
+        }
+
+        // 2. FSEvents watcher on /Applications to auto-refresh app index
+        {
+            let d = Arc::clone(self);
+            if let Ok(watcher) = AppDirectoryWatcher::start(move || {
+                if let Ok(found) = d.platform.discover_applications(&d.paths.icons_cache_dir()) {
+                    *d.apps.write() = found;
+                    d.rebuild_catalog();
+                }
+            }) {
+                *self._app_watcher.lock() = Some(watcher);
+            }
+        }
+
+        // 3. Track A: 5s debounced Git auto-sync worker
+        {
+            let d = Arc::clone(self);
+            let handle = app_handle.clone();
+            let debouncer = GitSyncDebouncer::spawn(
+                self.paths.config_dir.clone(),
+                Arc::new(move || d.workspace.read().config.sync.git.clone()),
+                move |res| match res {
+                    Ok(out) => {
+                        let _ = handle.emit(
+                            "beck:feedback",
+                            FooterFeedbackEvent {
+                                message: out.summary,
+                                is_error: false,
+                            },
+                        );
+                    }
+                    Err(err) => {
+                        let _ = handle.emit(
+                            "beck:feedback",
+                            FooterFeedbackEvent {
+                                message: format!("Git sync: {err}"),
+                                is_error: true,
+                            },
+                        );
+                    }
+                },
+            );
+            *self.git_debouncer.write() = Some(debouncer);
+        }
+
+        // 4. Config directory hot-reload watcher (~/.config/beck/)
+        {
+            let d = Arc::clone(self);
+            let handle = app_handle.clone();
+            if let Ok(watcher) = ConfigWatcher::start(&self.paths.config_dir, move || {
+                if d.reload_workspace_config().is_ok() {
+                    if let Some(ref deb) = *d.git_debouncer.read() {
+                        deb.schedule_sync();
+                    }
+                    let _ = handle.emit(
+                        "beck:feedback",
+                        FooterFeedbackEvent {
+                            message: "Config reloaded".into(),
+                            is_error: false,
+                        },
+                    );
+                }
+            }) {
+                *self._config_watcher.lock() = Some(watcher);
+            }
+        }
+
+        // 5. Privacy-aware NSPasteboard monitor
+        {
+            let d = Arc::clone(self);
+            let monitor = ClipboardMonitor::start(
+                Arc::clone(&self.clipboard_blacklist),
+                move |captured| {
+                    let res = match captured {
+                        CapturedClipboard::Text {
+                            text,
+                            source_bundle_id,
+                            source_app_name,
+                        } => d.db.record_clipboard_text(
+                            &text,
+                            None,
+                            source_bundle_id.as_deref(),
+                            source_app_name.as_deref(),
+                        ),
+                        CapturedClipboard::Files {
+                            paths,
+                            source_bundle_id,
+                            source_app_name,
+                        } => d.db.record_clipboard_text(
+                            &paths.join("\n"),
+                            Some(ClipboardKind::Files),
+                            source_bundle_id.as_deref(),
+                            source_app_name.as_deref(),
+                        ),
+                        CapturedClipboard::Image {
+                            png_bytes,
+                            width,
+                            height,
+                            source_bundle_id,
+                            source_app_name,
+                        } => d.db.record_clipboard_image(
+                            &png_bytes,
+                            width,
+                            height,
+                            source_bundle_id.as_deref(),
+                            source_app_name.as_deref(),
+                        ),
+                    };
+                    if res.is_ok() {
+                        d.spawn_background_s3_sync(None);
+                    }
+                },
+            );
+            *self._clipboard_monitor.lock() = Some(monitor);
+        }
+
+        // 6. Global CGEventTap (hotkey + ring pre-buffer + 16-byte sliding snippet expansion)
+        {
+            let hotkey = self.workspace.read().config.general.hotkey.clone();
+            let keywords = self.collect_snippet_keywords();
+            let d_toggle = Arc::clone(self);
+            let handle_toggle = app_handle.clone();
+            let d_snip = Arc::clone(self);
+
+            let tap = GlobalEventTap::start(
+                &hotkey,
+                keywords,
+                move || {
+                    d_toggle.toggle_panel(&handle_toggle);
+                },
+                move |matched_kw| {
+                    d_snip.expand_silent_snippet(&matched_kw);
+                },
+            );
+            *self.event_tap_state.write() = Some(Arc::clone(tap.state()));
+            *self._event_tap.lock() = Some(tap);
+        }
+    }
+
+    pub fn reload_workspace_config(&self) -> Result<()> {
+        let loaded = LoadedWorkspaceConfig::load(&self.paths)?;
+        let hotkey = loaded.config.general.hotkey.clone();
+        let blacklist: HashSet<String> = loaded
+            .config
+            .clipboard
+            .blacklist_bundle_ids
+            .iter()
+            .cloned()
+            .collect();
+        *self.clipboard_blacklist.write() = blacklist;
+        *self.workspace.write() = loaded;
+        self.rebuild_catalog();
+
+        if let Some(ref tap_state) = *self.event_tap_state.read() {
+            tap_state.update_hotkey(&hotkey);
+            tap_state.update_snippet_keywords(self.collect_snippet_keywords());
+        }
+        Ok(())
+    }
+
+    fn collect_snippet_keywords(&self) -> Vec<String> {
+        self.workspace
+            .read()
+            .snippets
+            .iter()
+            .filter_map(|s| s.keyword.clone())
+            .filter(|k| !k.is_empty())
+            .collect()
+    }
+
+    pub fn rebuild_catalog(&self) {
+        let ws = self.workspace.read();
+        let scheme = ShuangpinScheme::from_config(&ws.config.general.shuangpin_scheme);
+        let mut entries = CatalogEntry::builtin_entries(scheme);
+
+        for app in self.apps.read().iter() {
+            entries.push(CatalogEntry::from_app(app.clone(), scheme));
+        }
+
+        for ql in &ws.config.quicklinks {
+            let slots = extract_arg_slots(&ql.url_template);
+            entries.push(CatalogEntry {
+                id: format!("quicklink:{}", ql.id),
+                kind: CatalogKind::Quicklink,
+                title: ql.title.clone(),
+                subtitle: ql.url_template.clone(),
+                configured_alias: ql.alias.clone(),
+                icon_path: None,
+                color_hex: None,
+                arg_slots: slots,
+                search_primary: SearchIndexText::build(&ql.title, scheme),
+                search_secondary: SearchIndexText::build(&ql.url_template, scheme),
+                payload: CatalogPayload::Quicklink(ql.clone()),
+            });
+        }
+
+        for snip in &ws.snippets {
+            let slots = extract_arg_slots(&snip.content);
+            let sub = snip
+                .keyword
+                .as_deref()
+                .map(|k| format!("{k} · {}", snip.content.lines().next().unwrap_or("")))
+                .unwrap_or_else(|| snip.content.lines().next().unwrap_or("").to_string());
+            entries.push(CatalogEntry {
+                id: format!("snippet:{}", snip.id),
+                kind: CatalogKind::Snippet,
+                title: snip.title.clone(),
+                subtitle: sub,
+                configured_alias: snip.alias.clone(),
+                icon_path: None,
+                color_hex: None,
+                arg_slots: slots,
+                search_primary: SearchIndexText::build(&snip.title, scheme),
+                search_secondary: SearchIndexText::build(
+                    snip.keyword.as_deref().unwrap_or(""),
+                    scheme,
+                ),
+                payload: CatalogPayload::Snippet(snip.clone()),
+            });
+        }
+
+        for prompt in &ws.prompts {
+            let sub = format!(
+                "{} · {:?}",
+                prompt.provider,
+                prompt.model.as_deref().unwrap_or("default")
+            )
+            .replace('"', "");
+            entries.push(CatalogEntry {
+                id: format!("prompt:{}", prompt.id),
+                kind: CatalogKind::Prompt,
+                title: prompt.title.clone(),
+                subtitle: sub,
+                configured_alias: prompt.alias.clone(),
+                icon_path: None,
+                color_hex: None,
+                arg_slots: Vec::new(),
+                search_primary: SearchIndexText::build(&prompt.title, scheme),
+                search_secondary: SearchIndexText::build(&prompt.id, scheme),
+                payload: CatalogPayload::Prompt(prompt.clone()),
+            });
+        }
+
+        for script in &ws.scripts {
+            let sub = script
+                .subtitle
+                .clone()
+                .unwrap_or_else(|| script.path.file_name().unwrap_or_default().to_string_lossy().to_string());
+            entries.push(CatalogEntry {
+                id: format!("script:{}", script.id),
+                kind: CatalogKind::Script,
+                title: script.title.clone(),
+                subtitle: sub,
+                configured_alias: script.alias.clone(),
+                icon_path: None,
+                color_hex: None,
+                arg_slots: script.args.clone(),
+                search_primary: SearchIndexText::build(&script.title, scheme),
+                search_secondary: SearchIndexText::build(&script.id, scheme),
+                payload: CatalogPayload::Script(script.clone()),
+            });
+        }
+
+        self.search.write().set_entries(entries);
+    }
+
+    pub fn toggle_panel(self: &Arc<Self>, app_handle: &AppHandle) {
+        let is_visible = self
+            .event_tap_state
+            .read()
+            .as_ref()
+            .map(|s| s.panel_visible.load(std::sync::atomic::Ordering::SeqCst))
+            .unwrap_or(false);
+
+        if is_visible {
+            self.hide_panel(app_handle);
+        } else {
+            self.show_panel(app_handle);
+        }
+    }
+
+    pub fn show_panel(self: &Arc<Self>, app_handle: &AppHandle) {
+        // Harvest frontmost context immediately before showing panel (<1ms AX path)
+        let ctx = self.platform.harvest_context();
+        let has_selection = ctx
+            .selected_text
+            .as_ref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+        let selection_chars = ctx
+            .selected_text
+            .as_ref()
+            .map(|s| s.chars().count())
+            .unwrap_or(0);
+        let frontmost_app = ctx.frontmost_app_name.clone();
+        *self.context.write() = ctx;
+
+        if let Some(ref tap) = *self.event_tap_state.read() {
+            tap.set_panel_visible(true);
+        }
+
+        let theme = self.workspace.read().config.general.theme.clone();
+        let prebuffered = self
+            .event_tap_state
+            .read()
+            .as_ref()
+            .map(|s| s.flush_prebuffer())
+            .unwrap_or_default();
+
+        let handle_ui = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            if let Some(win) = handle_ui.get_webview_window("main") {
+                if let Ok(ns_win) = win.ns_window() {
+                    unsafe {
+                        beck_platform::panel::reposition_panel_top_22_percent(
+                            ns_win,
+                            beck_platform::panel::PANEL_MAX_HEIGHT,
+                        );
+                        beck_platform::panel::show_panel_non_activating(ns_win);
+                    }
+                } else {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+        });
+
+        let _ = app_handle.emit(
+            "beck:wake",
+            WakePayload {
+                theme,
+                prebuffered,
+                frontmost_app,
+                has_selection,
+                selection_chars,
+            },
+        );
+
+        // Background pull remote S3 incremental ops on panel wake (Section 4.4)
+        self.spawn_background_s3_sync(Some(app_handle.clone()));
+    }
+
+    pub fn hide_panel(&self, app_handle: &AppHandle) {
+        self.runner.cancel_active();
+        if let Some(ref tap) = *self.event_tap_state.read() {
+            tap.set_panel_visible(false);
+        }
+        let handle_ui = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            if let Some(win) = handle_ui.get_webview_window("main") {
+                if let Ok(ns_win) = win.ns_window() {
+                    unsafe {
+                        beck_platform::panel::hide_panel(ns_win);
+                    }
+                } else {
+                    let _ = win.hide();
+                }
+            }
+        });
+    }
+
+    fn expand_silent_snippet(&self, keyword: &str) {
+        let snip = self
+            .workspace
+            .read()
+            .snippets
+            .iter()
+            .find(|s| s.keyword.as_deref() == Some(keyword))
+            .cloned();
+        let Some(snip) = snip else {
+            return;
+        };
+        let ctx = self.platform.harvest_context();
+        let rendered = render_template(&snip.content, &ctx, &HashMap::new(), None);
+        let _ = beck_platform::selection::expand_abbreviation_at_cursor(
+            keyword.chars().count(),
+            &rendered.text,
+            rendered.cursor_left_steps,
+        );
+    }
+
+    pub fn query_root(&self, query: &str) -> RootQueryResponse {
+        let trimmed = query.trim();
+
+        // Native libproc port/process mode when query starts with `:` (e.g. `:8080` or `:`)
+        if let Some(rest) = trimmed.strip_prefix(':') {
+            let filter_port = rest.trim().parse::<u16>().ok();
+            let ports = self
+                .platform
+                .scan_listening_ports(filter_port)
+                .unwrap_or_default();
+            let filtered: Vec<PortProcessInfo> = if filter_port.is_some() || rest.trim().is_empty() {
+                ports
+            } else {
+                let needle = rest.trim().to_ascii_lowercase();
+                ports
+                    .into_iter()
+                    .filter(|p| {
+                        p.port.to_string().contains(&needle)
+                            || p.name.to_ascii_lowercase().contains(&needle)
+                    })
+                    .collect()
+            };
+            *self.active_ports.write() = filtered.clone();
+
+            let items = filtered
+                .into_iter()
+                .take(10)
+                .map(|p| ProjectedItem {
+                    id: format!("port:{}:{}", p.pid, p.port),
+                    kind: CatalogKind::Port,
+                    badge: format!(":{}", p.port),
+                    title: format!("{} (PID {})", p.name, p.pid),
+                    subtitle: format!(
+                        "{} {}:{} · {}",
+                        p.protocol,
+                        p.address,
+                        p.port,
+                        format_bytes(p.rss_bytes as usize)
+                    ),
+                    pinned_alias: None,
+                    icon_path: None,
+                    color_hex: None,
+                    arg_slots: Vec::new(),
+                    danger_secondary: true,
+                })
+                .collect();
+
+            return RootQueryResponse {
+                calc: None,
+                items,
+                fallback_rows: Vec::new(),
+                is_port_mode: true,
+            };
+        }
+
+        // Parallel stage 2: inline zero-prefix calc (<0.3ms) + unified catalog search (<2ms)
+        let calc = evaluate_inline(trimmed, &self.rates.read());
+        let items = self.search.read().search(trimmed, 10);
+
+        // Compact deterministic 2-row fallback when nothing local matched (Section 6.6)
+        let fallback_rows = if calc.is_none() && items.is_empty() && !trimmed.is_empty() {
+            vec![
+                FallbackRow {
+                    id: "fallback:web".into(),
+                    kind: "web".into(),
+                    title: format!("Search Web for \"{trimmed}\""),
+                    subtitle: "Open in default browser".into(),
+                    badge: "Web".into(),
+                },
+                FallbackRow {
+                    id: "fallback:ai".into(),
+                    kind: "ai".into(),
+                    title: format!("Ask Quick AI: \"{trimmed}\""),
+                    subtitle: "Stream answer in canvas".into(),
+                    badge: "Prompt".into(),
+                },
+            ]
+        } else {
+            Vec::new()
+        };
+
+        RootQueryResponse {
+            calc,
+            items,
+            fallback_rows,
+            is_port_mode: false,
+        }
+    }
+
+    pub fn execute_root_item(
+        self: &Arc<Self>,
+        app_handle: &AppHandle,
+        item_id: &str,
+        secondary: bool,
+        manual_args: Option<HashMap<String, String>>,
+        raw_query: Option<String>,
+    ) -> Result<ExecuteResponse> {
+        // Port killer items (`port:{pid}:{port}`)
+        if let Some(rest) = item_id.strip_prefix("port:") {
+            if let Some((pid_s, port_s)) = rest.split_once(':')
+                && let Ok(pid) = pid_s.parse::<i32>()
+            {
+                self.platform.terminate_process(pid, secondary)?;
+                let sig = if secondary { "SIGKILL" } else { "SIGTERM" };
+                return Ok(ExecuteResponse::Done {
+                    hide_panel: false,
+                    feedback: Some(format!("Sent {sig} to PID {pid} (:{port_s})")),
+                });
+            }
+        }
+
+        let entry = self
+            .search
+            .read()
+            .get_entry(item_id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("item not found: {item_id}"))?;
+
+        // Record Frecency muscle memory
+        if let Ok(rec) = self.db.record_usage(&entry.id) {
+            self.search.write().update_frecency_record(rec);
+        }
+
+        match entry.payload {
+            CatalogPayload::App(app) => {
+                if secondary {
+                    self.platform.reveal_in_finder(&app.path)?;
+                } else {
+                    self.platform.launch_application(&app.path)?;
+                }
+                self.hide_panel(app_handle);
+                Ok(ExecuteResponse::Done {
+                    hide_panel: true,
+                    feedback: None,
+                })
+            }
+            CatalogPayload::Window(action) => {
+                self.hide_panel(app_handle);
+                self.platform.tile_frontmost_window(action)?;
+                Ok(ExecuteResponse::Done {
+                    hide_panel: true,
+                    feedback: None,
+                })
+            }
+            CatalogPayload::Port(p) => {
+                self.platform.terminate_process(p.pid, secondary)?;
+                Ok(ExecuteResponse::Done {
+                    hide_panel: false,
+                    feedback: Some(format!("Terminated {} (PID {})", p.name, p.pid)),
+                })
+            }
+            CatalogPayload::OpenClipboardHistory => Ok(ExecuteResponse::EnterSplitInspector {
+                source: "clipboard".into(),
+                title: "Clipboard History".into(),
+            }),
+            CatalogPayload::OpenSnippetsBrowser => Ok(ExecuteResponse::EnterSplitInspector {
+                source: "snippets".into(),
+                title: "Snippets".into(),
+            }),
+            CatalogPayload::OpenConfigFile => {
+                self.platform.launch_application(&self.paths.config_file())?;
+                self.hide_panel(app_handle);
+                Ok(ExecuteResponse::Done {
+                    hide_panel: true,
+                    feedback: None,
+                })
+            }
+            CatalogPayload::ReloadConfig => {
+                self.reload_workspace_config()?;
+                Ok(ExecuteResponse::Done {
+                    hide_panel: false,
+                    feedback: Some("Configuration reloaded".into()),
+                })
+            }
+            CatalogPayload::TriggerGitSync => {
+                let cfg = self.workspace.read().config.sync.git.clone();
+                let res = run_git_sync_once(&self.paths.config_dir, &cfg)?;
+                Ok(ExecuteResponse::Done {
+                    hide_panel: false,
+                    feedback: Some(res.summary),
+                })
+            }
+            CatalogPayload::TriggerS3Sync => {
+                self.spawn_background_s3_sync(Some(app_handle.clone()));
+                Ok(ExecuteResponse::Done {
+                    hide_panel: false,
+                    feedback: Some("S3 encrypted sync started".into()),
+                })
+            }
+            CatalogPayload::Snippet(snip) => {
+                if !entry.arg_slots.is_empty() && manual_args.is_none() {
+                    return Ok(ExecuteResponse::EnterInlineSlots {
+                        item_id: entry.id,
+                        title: snip.title,
+                        slots: entry.arg_slots,
+                    });
+                }
+                let ctx = self.context.read().clone();
+                let args = manual_args.unwrap_or_default();
+                let rendered = render_template(&snip.content, &ctx, &args, None);
+                self.hide_panel(app_handle);
+                if secondary {
+                    self.platform.write_clipboard_text(&rendered.text)?;
+                } else {
+                    self.platform
+                        .inject_text_at_cursor(&rendered.text, rendered.cursor_left_steps)?;
+                }
+                Ok(ExecuteResponse::Done {
+                    hide_panel: true,
+                    feedback: None,
+                })
+            }
+            CatalogPayload::Quicklink(ql) => {
+                if !entry.arg_slots.is_empty() && manual_args.is_none() {
+                    return Ok(ExecuteResponse::EnterInlineSlots {
+                        item_id: entry.id,
+                        title: ql.title,
+                        slots: entry.arg_slots,
+                    });
+                }
+                let ctx = self.context.read().clone();
+                let mut encoded_args = HashMap::new();
+                for (k, v) in manual_args.unwrap_or_default() {
+                    let enc = percent_encoding::utf8_percent_encode(
+                        &v,
+                        percent_encoding::NON_ALPHANUMERIC,
+                    )
+                    .to_string();
+                    encoded_args.insert(k, enc);
+                }
+                let rendered = render_template(&ql.url_template, &ctx, &encoded_args, None);
+                self.hide_panel(app_handle);
+                if secondary {
+                    self.platform.write_clipboard_text(&rendered.text)?;
+                } else {
+                    self.platform.open_url(&rendered.text)?;
+                }
+                Ok(ExecuteResponse::Done {
+                    hide_panel: true,
+                    feedback: None,
+                })
+            }
+            CatalogPayload::Prompt(prompt) => {
+                self.launch_prompt_stream(app_handle, prompt, raw_query, false, None)
+            }
+            CatalogPayload::Script(script) => {
+                if !script.args.is_empty() && manual_args.is_none() {
+                    return Ok(ExecuteResponse::EnterInlineSlots {
+                        item_id: entry.id,
+                        title: script.title,
+                        slots: script.args,
+                    });
+                }
+                let run_id = uuid::Uuid::new_v4().to_string();
+                let args = manual_args.unwrap_or_default();
+                let stdin_payload = self
+                    .context
+                    .read()
+                    .selected_text
+                    .clone()
+                    .or_else(|| self.context.read().clipboard_text.clone());
+
+                let (tx, rx) = mpsc::unbounded_channel();
+                self.active_script_items.write().clear();
+                self.forward_stream_events(app_handle.clone(), rx, script.mode == ScriptMode::List);
+                self.runner
+                    .spawn_script(run_id.clone(), script.clone(), args, stdin_payload, tx);
+
+                match script.mode {
+                    ScriptMode::List => Ok(ExecuteResponse::EnterSplitInspector {
+                        source: "script".into(),
+                        title: script.title,
+                    }),
+                    ScriptMode::Stream | ScriptMode::Silent => Ok(ExecuteResponse::EnterStreamCanvas {
+                        run_id,
+                        prompt_id: format!("script:{}", script.id),
+                        title: script.title,
+                        context_badge: format!("Script · {}", script.id),
+                        provider_label: "local script".into(),
+                        output_mode: PromptOutputMode::Canvas,
+                        has_fallback: false,
+                    }),
+                }
+            }
+        }
+    }
+
+    pub fn launch_prompt_stream(
+        self: &Arc<Self>,
+        app_handle: &AppHandle,
+        prompt: PromptDef,
+        arg_override: Option<String>,
+        use_fallback: bool,
+        followup_body: Option<String>,
+    ) -> Result<ExecuteResponse> {
+        let ws = self.workspace.read();
+        let provider_name = if use_fallback {
+            prompt
+                .fallback_provider
+                .as_deref()
+                .unwrap_or(&prompt.provider)
+        } else {
+            &prompt.provider
+        };
+        let provider = ws
+            .config
+            .ai
+            .providers
+            .get(provider_name)
+            .cloned()
+            .ok_or_else(|| {
+                anyhow::anyhow!("AI provider '{provider_name}' not configured in config.toml")
+            })?;
+        let model_override = if use_fallback {
+            prompt
+                .fallback_model
+                .clone()
+                .or_else(|| provider.fallback_model.clone())
+        } else {
+            prompt.model.clone()
+        };
+        drop(ws);
+
+        let ctx = self.context.read().clone();
+        let (input_text, source_desc) = if let Some(ref f) = followup_body {
+            (f.clone(), "追问".to_string())
+        } else {
+            match prompt.input {
+                PromptInputSource::Selection => {
+                    let sel = ctx
+                        .selected_text
+                        .clone()
+                        .or_else(|| beck_platform::selection::capture_selected_text(true))
+                        .unwrap_or_default();
+                    let n = sel.chars().count();
+                    (sel, format!("选区 {n} 字"))
+                }
+                PromptInputSource::Args => {
+                    let txt = arg_override.unwrap_or_default();
+                    let n = txt.chars().count();
+                    (txt, format!("输入 {n} 字"))
+                }
+                PromptInputSource::SelectionOrClipboard => {
+                    if let Some(sel) = ctx.selected_text.clone().filter(|s| !s.is_empty()) {
+                        let n = sel.chars().count();
+                        (sel, format!("选区 {n} 字"))
+                    } else if let Some(cb) = ctx.clipboard_text.clone().filter(|s| !s.is_empty()) {
+                        let n = cb.chars().count();
+                        (cb, format!("剪贴板 {n} 字"))
+                    } else {
+                        let txt = arg_override.unwrap_or_default();
+                        let n = txt.chars().count();
+                        (txt, format!("输入 {n} 字"))
+                    }
+                }
+            }
+        };
+
+        self.last_prompt_input
+            .write()
+            .insert(prompt.id.clone(), input_text.clone());
+
+        let rendered = if followup_body.is_some() {
+            input_text
+        } else {
+            render_template(&prompt.body, &ctx, &HashMap::new(), Some(&input_text)).text
+        };
+
+        let api_key = resolve_provider_api_key(&provider, &self.platform);
+        let run_id = uuid::Uuid::new_v4().to_string();
+        let context_badge = format!("{} · {}", prompt.title, source_desc);
+        let model_label = model_override
+            .clone()
+            .or(provider.default_model.clone())
+            .unwrap_or_else(|| provider.kind.clone());
+        let provider_label = format!("{} · {}", provider_name, model_label);
+        let has_fallback = prompt.fallback_provider.is_some()
+            || prompt.fallback_model.is_some()
+            || provider.fallback_model.is_some();
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.forward_stream_events(app_handle.clone(), rx, false);
+        self.runner.spawn_ai_prompt(
+            run_id.clone(),
+            prompt.clone(),
+            provider,
+            model_override,
+            rendered,
+            context_badge.clone(),
+            api_key,
+            tx,
+        );
+
+        Ok(ExecuteResponse::EnterStreamCanvas {
+            run_id,
+            prompt_id: prompt.id,
+            title: prompt.title,
+            context_badge,
+            provider_label,
+            output_mode: prompt.output,
+            has_fallback,
+        })
+    }
+
+    fn forward_stream_events(
+        self: &Arc<Self>,
+        app_handle: AppHandle,
+        mut rx: mpsc::UnboundedReceiver<StreamEvent>,
+        collect_script_items: bool,
+    ) {
+        let d = Arc::clone(self);
+        tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                if collect_script_items
+                    && let StreamEvent::ScriptItem { ref item, .. } = ev
+                {
+                    d.active_script_items.write().push(item.clone());
+                }
+                let _ = app_handle.emit("beck:stream", &ev);
+            }
+        });
+    }
+
+    pub fn query_split_items(&self, source: &str, query: &str) -> Result<Vec<SplitListItem>> {
+        let q = query.trim().to_ascii_lowercase();
+        match source {
+            "clipboard" => {
+                let entries = self.db.list_clipboard(query, 80)?;
+                Ok(entries
+                    .into_iter()
+                    .map(|e| SplitListItem {
+                        id: e.id,
+                        title: e.text_preview,
+                        subtitle: e.source_app_name.unwrap_or_else(|| e.kind.as_str().into()),
+                        kind: e.kind.as_str().to_string(),
+                        color_hex: e.color_hex,
+                        pinned: e.pinned,
+                        time_label: relative_time_label(e.updated_ms),
+                    })
+                    .collect())
+            }
+            "snippets" => {
+                let ws = self.workspace.read();
+                Ok(ws
+                    .snippets
+                    .iter()
+                    .filter(|s| {
+                        q.is_empty()
+                            || s.title.to_ascii_lowercase().contains(&q)
+                            || s.keyword
+                                .as_deref()
+                                .unwrap_or("")
+                                .to_ascii_lowercase()
+                                .contains(&q)
+                            || s.content.to_ascii_lowercase().contains(&q)
+                    })
+                    .map(|s| SplitListItem {
+                        id: s.id.clone(),
+                        title: s.title.clone(),
+                        subtitle: s.keyword.clone().unwrap_or_else(|| "Snippet".into()),
+                        kind: "snippet".into(),
+                        color_hex: None,
+                        pinned: false,
+                        time_label: s.alias.clone().unwrap_or_default(),
+                    })
+                    .collect())
+            }
+            "script" => {
+                let items = self.active_script_items.read();
+                Ok(items
+                    .iter()
+                    .filter(|i| {
+                        q.is_empty()
+                            || i.title.to_ascii_lowercase().contains(&q)
+                            || i.subtitle
+                                .as_deref()
+                                .unwrap_or("")
+                                .to_ascii_lowercase()
+                                .contains(&q)
+                    })
+                    .map(|i| SplitListItem {
+                        id: i.id.clone(),
+                        title: i.title.clone(),
+                        subtitle: i.subtitle.clone().unwrap_or_default(),
+                        kind: "script".into(),
+                        color_hex: None,
+                        pinned: false,
+                        time_label: String::new(),
+                    })
+                    .collect())
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    pub async fn get_split_preview(
+        &self,
+        source: &str,
+        item_id: &str,
+    ) -> Result<Option<SplitPreviewResponse>> {
+        match source {
+            "clipboard" => {
+                let Some(entry) = self.db.get_clipboard_item(item_id)? else {
+                    return Ok(None);
+                };
+                // Lazy-fetch missing blob from encrypted S3 if synced from another Mac
+                if let Some(ref hash) = entry.blob_hash
+                    && !self.db.blobs().exists(hash)
+                {
+                    let _ = self.try_fetch_remote_blob(hash).await;
+                }
+                Ok(Some(self.build_clipboard_preview(&entry)?))
+            }
+            "snippets" => {
+                let ws = self.workspace.read();
+                let Some(snip) = ws.snippets.iter().find(|s| s.id == item_id) else {
+                    return Ok(None);
+                };
+                Ok(Some(SplitPreviewResponse {
+                    id: snip.id.clone(),
+                    body: SplitPreviewBody::Text {
+                        content: snip.content.clone(),
+                        language: detect_code_language(&snip.content),
+                    },
+                    meta: SplitPreviewMeta {
+                        source_label: snip
+                            .keyword
+                            .clone()
+                            .unwrap_or_else(|| "Panel Snippet".into()),
+                        time_label: snip
+                            .source_path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_string(),
+                        size_label: format!("{} chars", snip.content.chars().count()),
+                    },
+                }))
+            }
+            "script" => {
+                let items = self.active_script_items.read();
+                let Some(item) = items.iter().find(|i| i.id == item_id) else {
+                    return Ok(None);
+                };
+                let preview_text = item
+                    .preview
+                    .clone()
+                    .or_else(|| item.value.clone())
+                    .unwrap_or_else(|| item.title.clone());
+                Ok(Some(SplitPreviewResponse {
+                    id: item.id.clone(),
+                    body: SplitPreviewBody::Markdown {
+                        content: preview_text.clone(),
+                    },
+                    meta: SplitPreviewMeta {
+                        source_label: "Script Output".into(),
+                        time_label: item.subtitle.clone().unwrap_or_default(),
+                        size_label: format!("{} chars", preview_text.chars().count()),
+                    },
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn build_clipboard_preview(&self, entry: &ClipboardEntry) -> Result<SplitPreviewResponse> {
+        let source_label = entry
+            .source_app_name
+            .clone()
+            .or_else(|| entry.source_bundle_id.clone())
+            .unwrap_or_else(|| "System".into());
+        let time_label = relative_time_label(entry.updated_ms);
+
+        match entry.kind {
+            ClipboardKind::Image => {
+                let w = entry.image_width.unwrap_or(0);
+                let h = entry.image_height.unwrap_or(0);
+                let data_uri = if let Some(ref hash) = entry.blob_hash
+                    && let Ok(bytes) = self.db.blobs().get_bytes(hash)
+                {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    format!("data:image/png;base64,{b64}")
+                } else {
+                    String::new()
+                };
+                let size_label = format!("{w} × {h} px · {}", format_bytes(entry.byte_size));
+                Ok(SplitPreviewResponse {
+                    id: entry.id.clone(),
+                    body: SplitPreviewBody::Image {
+                        data_uri,
+                        width: w,
+                        height: h,
+                        size_label: size_label.clone(),
+                    },
+                    meta: SplitPreviewMeta {
+                        source_label,
+                        time_label,
+                        size_label,
+                    },
+                })
+            }
+            ClipboardKind::Color => {
+                let full = self.db.load_clipboard_full_text(entry)?;
+                let parsed = parse_color(&full)
+                    .or_else(|| entry.color_hex.as_deref().and_then(parse_color))
+                    .unwrap_or_else(|| ParsedColor::from_rgba(128, 128, 128, 1.0));
+                Ok(SplitPreviewResponse {
+                    id: entry.id.clone(),
+                    body: SplitPreviewBody::Color { color: parsed },
+                    meta: SplitPreviewMeta {
+                        source_label,
+                        time_label,
+                        size_label: entry.color_hex.clone().unwrap_or_default(),
+                    },
+                })
+            }
+            _ => {
+                let full = self.db.load_clipboard_full_text(entry)?;
+                let chars = full.chars().count();
+                let lang = detect_code_language(&full);
+                Ok(SplitPreviewResponse {
+                    id: entry.id.clone(),
+                    body: SplitPreviewBody::Text {
+                        content: full,
+                        language: lang,
+                    },
+                    meta: SplitPreviewMeta {
+                        source_label,
+                        time_label,
+                        size_label: format!("{chars} chars · {}", format_bytes(entry.byte_size)),
+                    },
+                })
+            }
+        }
+    }
+
+    pub fn get_secondary_actions(&self, source: &str, item_id: &str) -> Vec<SecondaryAction> {
+        let mut actions = Vec::new();
+        match source {
+            "clipboard" => {
+                actions.push(SecondaryAction {
+                    id: "inject".into(),
+                    title: "Paste to Active App".into(),
+                    shortcut: Some("↵".into()),
+                    danger: false,
+                });
+                actions.push(SecondaryAction {
+                    id: "copy".into(),
+                    title: "Copy to Clipboard Only".into(),
+                    shortcut: Some("⌘↵".into()),
+                    danger: false,
+                });
+                if let Ok(Some(entry)) = self.db.get_clipboard_item(item_id) {
+                    if entry.kind == ClipboardKind::Color {
+                        for fmt in ["HEX", "RGB", "HSL", "OKLCH"] {
+                            actions.push(SecondaryAction {
+                                id: format!("copy_color:{}", fmt.to_lowercase()),
+                                title: format!("Copy as {fmt}"),
+                                shortcut: None,
+                                danger: false,
+                            });
+                        }
+                    }
+                    actions.push(SecondaryAction {
+                        id: "toggle_pin".into(),
+                        title: if entry.pinned {
+                            "Unpin Entry".into()
+                        } else {
+                            "Pin Entry".into()
+                        },
+                        shortcut: Some("⌘P".into()),
+                        danger: false,
+                    });
+                }
+                actions.push(SecondaryAction {
+                    id: "delete".into(),
+                    title: "Delete from History".into(),
+                    shortcut: Some("⌫".into()),
+                    danger: true,
+                });
+            }
+            "snippets" => {
+                actions.push(SecondaryAction {
+                    id: "inject".into(),
+                    title: "Insert at Cursor".into(),
+                    shortcut: Some("↵".into()),
+                    danger: false,
+                });
+                actions.push(SecondaryAction {
+                    id: "copy".into(),
+                    title: "Copy Expanded Text".into(),
+                    shortcut: Some("⌘↵".into()),
+                    danger: false,
+                });
+                actions.push(SecondaryAction {
+                    id: "open_source".into(),
+                    title: "Edit Snippet File".into(),
+                    shortcut: Some("⌘E".into()),
+                    danger: false,
+                });
+                actions.push(SecondaryAction {
+                    id: "pin_alias".into(),
+                    title: "Pin / Modify Alias…".into(),
+                    shortcut: None,
+                    danger: false,
+                });
+            }
+            "script" => {
+                if let Some(item) = self
+                    .active_script_items
+                    .read()
+                    .iter()
+                    .find(|i| i.id == item_id)
+                {
+                    for act in &item.actions {
+                        actions.push(SecondaryAction {
+                            id: format!("script_action:{}", act.id),
+                            title: act.title.clone(),
+                            shortcut: act.shortcut.clone(),
+                            danger: false,
+                        });
+                    }
+                }
+                actions.push(SecondaryAction {
+                    id: "copy".into(),
+                    title: "Copy Value".into(),
+                    shortcut: Some("⌘↵".into()),
+                    danger: false,
+                });
+            }
+            _ => {
+                // Root list items
+                if item_id.starts_with("port:") {
+                    actions.push(SecondaryAction {
+                        id: "kill_term".into(),
+                        title: "Terminate Process (SIGTERM)".into(),
+                        shortcut: Some("↵".into()),
+                        danger: false,
+                    });
+                    actions.push(SecondaryAction {
+                        id: "kill_force".into(),
+                        title: "Force Kill (SIGKILL)".into(),
+                        shortcut: Some("⌘↵".into()),
+                        danger: true,
+                    });
+                    actions.push(SecondaryAction {
+                        id: "copy_pid".into(),
+                        title: "Copy PID".into(),
+                        shortcut: None,
+                        danger: false,
+                    });
+                } else if let Some(entry) = self.search.read().get_entry(item_id).cloned() {
+                    match entry.payload {
+                        CatalogPayload::App(_) => {
+                            actions.push(SecondaryAction {
+                                id: "launch".into(),
+                                title: "Open Application".into(),
+                                shortcut: Some("↵".into()),
+                                danger: false,
+                            });
+                            actions.push(SecondaryAction {
+                                id: "reveal_finder".into(),
+                                title: "Reveal in Finder".into(),
+                                shortcut: Some("⌘↵".into()),
+                                danger: false,
+                            });
+                            actions.push(SecondaryAction {
+                                id: "copy_path".into(),
+                                title: "Copy File Path".into(),
+                                shortcut: None,
+                                danger: false,
+                            });
+                            actions.push(SecondaryAction {
+                                id: "open_terminal".into(),
+                                title: "Open Directory in Terminal".into(),
+                                shortcut: None,
+                                danger: false,
+                            });
+                        }
+                        CatalogPayload::Prompt(_) | CatalogPayload::Script(_) | CatalogPayload::Snippet(_) => {
+                            actions.push(SecondaryAction {
+                                id: "open_source".into(),
+                                title: "Open Source File".into(),
+                                shortcut: Some("⌘E".into()),
+                                danger: false,
+                            });
+                        }
+                        _ => {}
+                    }
+                    actions.push(SecondaryAction {
+                        id: "pin_alias".into(),
+                        title: "Pin / Modify Alias…".into(),
+                        shortcut: None,
+                        danger: false,
+                    });
+                    actions.push(SecondaryAction {
+                        id: "open_config".into(),
+                        title: "Open config.toml".into(),
+                        shortcut: Some("⌘,".into()),
+                        danger: false,
+                    });
+                }
+            }
+        }
+        actions
+    }
+
+    fn build_s3_engine(&self) -> Result<Option<S3SyncEngine>> {
+        let cfg = self.workspace.read().config.sync.s3.clone();
+        if !cfg.enabled {
+            return Ok(None);
+        }
+        let key_bytes = match self.platform.keychain_get(&cfg.keychain_master_key)? {
+            Some(bytes) if bytes.len() == KEY_LEN => bytes,
+            _ => {
+                let generated = generate_random_key().to_vec();
+                self.platform
+                    .keychain_set(&cfg.keychain_master_key, &generated)?;
+                generated
+            }
+        };
+        let mut key = [0u8; KEY_LEN];
+        key.copy_from_slice(&key_bytes[..KEY_LEN]);
+        Ok(Some(S3SyncEngine::new(&cfg, key)?))
+    }
+
+    pub fn spawn_background_s3_sync(self: &Arc<Self>, app_handle: Option<AppHandle>) {
+        if !self.workspace.read().config.sync.s3.enabled {
+            return;
+        }
+        let d = Arc::clone(self);
+        tokio::spawn(async move {
+            let res = match d.build_s3_engine() {
+                Ok(Some(engine)) => engine.sync_once(&d.db).await,
+                Ok(None) => return,
+                Err(e) => Err(e),
+            };
+            if let Some(handle) = app_handle {
+                match res {
+                    Ok(summary) => {
+                        if summary.pushed_ops > 0 || summary.pulled_ops > 0 {
+                            let _ = handle.emit(
+                                "beck:feedback",
+                                FooterFeedbackEvent {
+                                    message: format!(
+                                        "Synced ↑{} ↓{} ops",
+                                        summary.pushed_ops, summary.pulled_ops
+                                    ),
+                                    is_error: false,
+                                },
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        let _ = handle.emit(
+                            "beck:feedback",
+                            FooterFeedbackEvent {
+                                message: format!("S3 sync error: {e}"),
+                                is_error: true,
+                            },
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    async fn try_fetch_remote_blob(&self, hash: &str) -> Result<bool> {
+        let Some(engine) = self.build_s3_engine()? else {
+            return Ok(false);
+        };
+        engine.fetch_blob_lazy(hash, self.db.blobs()).await
+    }
+}
+
+fn resolve_provider_api_key(
+    provider: &beck_core::config::AiProviderConfig,
+    platform: &MacPlatform,
+) -> Option<String> {
+    if let Some(ref kc_key) = provider.api_key_keychain
+        && let Ok(Some(bytes)) = platform.keychain_get(kc_key)
+        && let Ok(s) = String::from_utf8(bytes)
+        && !s.trim().is_empty()
+    {
+        return Some(s.trim().to_string());
+    }
+    if let Some(ref env_name) = provider.api_key_env
+        && let Ok(val) = std::env::var(env_name)
+        && !val.trim().is_empty()
+    {
+        return Some(val.trim().to_string());
+    }
+    None
+}
+
+fn hostname_node_id() -> String {
+    std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "mac".to_string())
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(16)
+        .collect()
+}
+
+pub fn relative_time_label(ts_ms: u64) -> String {
+    let now = beck_core::hlc::current_unix_ms();
+    let diff_s = now.saturating_sub(ts_ms) / 1000;
+    if diff_s < 60 {
+        "just now".into()
+    } else if diff_s < 3600 {
+        format!("{}m ago", diff_s / 60)
+    } else if diff_s < 86400 {
+        format!("{}h ago", diff_s / 3600)
+    } else {
+        format!("{}d ago", diff_s / 86400)
+    }
+}
+
+fn detect_code_language(text: &str) -> Option<String> {
+    let t = text.trim();
+    if (t.starts_with('{') && t.ends_with('}')) || (t.starts_with('[') && t.ends_with(']')) {
+        if serde_json::from_str::<serde_json::Value>(t).is_ok() {
+            return Some("json".into());
+        }
+    }
+    let upper = t.to_ascii_uppercase();
+    if upper.starts_with("SELECT ")
+        || upper.starts_with("INSERT ")
+        || upper.starts_with("UPDATE ")
+        || upper.starts_with("CREATE TABLE")
+    {
+        return Some("sql".into());
+    }
+    if t.starts_with("#!/") || t.contains(" && ") || t.starts_with("curl ") || t.starts_with("git ") {
+        return Some("sh".into());
+    }
+    if t.contains("fn ") && t.contains("->") {
+        return Some("rust".into());
+    }
+    if t.contains("function ") || t.contains("const ") || t.contains("import ") {
+        return Some("ts".into());
+    }
+    if t.contains("def ") && t.contains(':') {
+        return Some("python".into());
+    }
+    None
+}

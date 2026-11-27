@@ -1,5 +1,633 @@
+mod state;
+
+use beck_core::catalog::CatalogPayload;
+use beck_core::color::parse_color;
+use beck_core::platform_api::PlatformApi;
+use beck_core::template::render_template;
+use state::{
+    BeckDaemon, BootstrapState, ExecuteResponse, RootQueryResponse, SplitListItem,
+    SplitPreviewResponse,
+};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, State};
+
+#[tauri::command]
+fn get_bootstrap_state(daemon: State<'_, Arc<BeckDaemon>>) -> BootstrapState {
+    let ws = daemon.workspace.read();
+    let ctx = daemon.context.read();
+    BootstrapState {
+        theme: ws.config.general.theme.clone(),
+        hotkey: ws.config.general.hotkey.clone(),
+        config_path: daemon.paths.config_file().to_string_lossy().to_string(),
+        frontmost_app: ctx.frontmost_app_name.clone(),
+        has_selection: ctx
+            .selected_text
+            .as_ref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false),
+        selection_chars: ctx
+            .selected_text
+            .as_ref()
+            .map(|s| s.chars().count())
+            .unwrap_or(0),
+    }
+}
+
+#[tauri::command]
+fn query_root(daemon: State<'_, Arc<BeckDaemon>>, query: String) -> RootQueryResponse {
+    daemon.query_root(&query)
+}
+
+#[tauri::command]
+fn execute_root_item(
+    app: AppHandle,
+    daemon: State<'_, Arc<BeckDaemon>>,
+    item_id: String,
+    secondary: bool,
+    manual_args: Option<HashMap<String, String>>,
+    raw_query: Option<String>,
+) -> Result<ExecuteResponse, String> {
+    daemon
+        .execute_root_item(&app, &item_id, secondary, manual_args, raw_query)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn execute_calc_action(
+    app: AppHandle,
+    daemon: State<'_, Arc<BeckDaemon>>,
+    value: String,
+    inject: bool,
+) -> Result<String, String> {
+    if inject {
+        daemon.hide_panel(&app);
+        daemon
+            .platform
+            .inject_text_at_cursor(&value, 0)
+            .map_err(|e| e.to_string())?;
+        Ok("Injected".into())
+    } else {
+        daemon
+            .platform
+            .write_clipboard_text(&value)
+            .map_err(|e| e.to_string())?;
+        daemon.hide_panel(&app);
+        Ok("Copied".into())
+    }
+}
+
+#[tauri::command]
+fn execute_fallback(
+    app: AppHandle,
+    daemon: State<'_, Arc<BeckDaemon>>,
+    kind: String,
+    query: String,
+) -> Result<ExecuteResponse, String> {
+    if kind == "web" {
+        let tpl = daemon.workspace.read().config.general.search_engine_url.clone();
+        let encoded = percent_encoding::utf8_percent_encode(
+            query.trim(),
+            percent_encoding::NON_ALPHANUMERIC,
+        )
+        .to_string();
+        let url = tpl.replace("{{query}}", &encoded);
+        daemon.hide_panel(&app);
+        daemon.platform.open_url(&url).map_err(|e| e.to_string())?;
+        return Ok(ExecuteResponse::Done {
+            hide_panel: true,
+            feedback: None,
+        });
+    }
+
+    // Fallback row 1: send query to default quick AI prompt
+    let prompt = {
+        let ws = daemon.workspace.read();
+        let default_id = &ws.config.general.default_ai_prompt;
+        ws.prompts
+            .iter()
+            .find(|p| p.id == *default_id)
+            .or_else(|| ws.prompts.first())
+            .cloned()
+    }
+    .ok_or_else(|| "No AI prompt found in ~/.config/beck/prompts/".to_string())?;
+
+    daemon
+        .launch_prompt_stream(&app, prompt, Some(query), false, None)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn query_split_items(
+    daemon: State<'_, Arc<BeckDaemon>>,
+    source: String,
+    query: String,
+) -> Result<Vec<SplitListItem>, String> {
+    daemon
+        .query_split_items(&source, &query)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_split_preview(
+    daemon: State<'_, Arc<BeckDaemon>>,
+    source: String,
+    item_id: String,
+) -> Result<Option<SplitPreviewResponse>, String> {
+    daemon
+        .get_split_preview(&source, &item_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn execute_split_item(
+    app: AppHandle,
+    daemon: State<'_, Arc<BeckDaemon>>,
+    source: String,
+    item_id: String,
+    copy_only: bool,
+) -> Result<String, String> {
+    match source.as_str() {
+        "clipboard" => {
+            let entry = daemon
+                .db
+                .get_clipboard_item(&item_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "Clipboard entry not found".to_string())?;
+            let text = daemon
+                .db
+                .load_clipboard_full_text(&entry)
+                .map_err(|e| e.to_string())?;
+            daemon.hide_panel(&app);
+            if copy_only {
+                daemon
+                    .platform
+                    .write_clipboard_text(&text)
+                    .map_err(|e| e.to_string())?;
+                Ok("Copied".into())
+            } else {
+                daemon
+                    .platform
+                    .inject_text_at_cursor(&text, 0)
+                    .map_err(|e| e.to_string())?;
+                Ok("Pasted".into())
+            }
+        }
+        "snippets" => {
+            let snip = daemon
+                .workspace
+                .read()
+                .snippets
+                .iter()
+                .find(|s| s.id == item_id)
+                .cloned()
+                .ok_or_else(|| "Snippet not found".to_string())?;
+            let ctx = daemon.context.read().clone();
+            let rendered = render_template(&snip.content, &ctx, &HashMap::new(), None);
+            daemon.hide_panel(&app);
+            if copy_only {
+                daemon
+                    .platform
+                    .write_clipboard_text(&rendered.text)
+                    .map_err(|e| e.to_string())?;
+                Ok("Copied".into())
+            } else {
+                daemon
+                    .platform
+                    .inject_text_at_cursor(&rendered.text, rendered.cursor_left_steps)
+                    .map_err(|e| e.to_string())?;
+                Ok("Inserted".into())
+            }
+        }
+        "script" => {
+            let item = daemon
+                .active_script_items
+                .read()
+                .iter()
+                .find(|i| i.id == item_id)
+                .cloned()
+                .ok_or_else(|| "Script item not found".to_string())?;
+            let text = item.value.unwrap_or(item.title);
+            daemon.hide_panel(&app);
+            if copy_only {
+                daemon
+                    .platform
+                    .write_clipboard_text(&text)
+                    .map_err(|e| e.to_string())?;
+                Ok("Copied".into())
+            } else {
+                daemon
+                    .platform
+                    .inject_text_at_cursor(&text, 0)
+                    .map_err(|e| e.to_string())?;
+                Ok("Inserted".into())
+            }
+        }
+        _ => Err("Unknown split source".into()),
+    }
+}
+
+#[tauri::command]
+fn get_secondary_actions(
+    daemon: State<'_, Arc<BeckDaemon>>,
+    source: String,
+    item_id: String,
+) -> Vec<beck_core::catalog::SecondaryAction> {
+    daemon.get_secondary_actions(&source, &item_id)
+}
+
+#[tauri::command]
+fn execute_secondary_action(
+    app: AppHandle,
+    daemon: State<'_, Arc<BeckDaemon>>,
+    source: String,
+    item_id: String,
+    action_id: String,
+    extra: Option<String>,
+) -> Result<String, String> {
+    match action_id.as_str() {
+        "inject" => execute_split_item(app, daemon, source, item_id, false),
+        "copy" => execute_split_item(app, daemon, source, item_id, true),
+        "toggle_pin" => {
+            let pinned = daemon
+                .db
+                .toggle_clipboard_pin(&item_id)
+                .map_err(|e| e.to_string())?;
+            Ok(if pinned { "Pinned" } else { "Unpinned" }.into())
+        }
+        "delete" => {
+            daemon
+                .db
+                .delete_clipboard_item(&item_id)
+                .map_err(|e| e.to_string())?;
+            Ok("Deleted".into())
+        }
+        "pin_alias" => {
+            let alias = extra.unwrap_or_default().trim().to_lowercase();
+            let target_id = if source == "snippets" && !item_id.starts_with("snippet:") {
+                format!("snippet:{item_id}")
+            } else {
+                item_id
+            };
+            if alias.is_empty() {
+                return Err("Alias cannot be empty".into());
+            }
+            daemon
+                .db
+                .set_pinned_alias(&alias, &target_id)
+                .map_err(|e| e.to_string())?;
+            if let Ok(aliases) = daemon.db.load_pinned_aliases() {
+                daemon.search.write().set_pinned_aliases(aliases);
+            }
+            Ok(format!("Alias pinned as '{alias}'"))
+        }
+        "kill_term" | "kill_force" => {
+            let force = action_id == "kill_force";
+            if let Some(rest) = item_id.strip_prefix("port:")
+                && let Some((pid_s, _)) = rest.split_once(':')
+                && let Ok(pid) = pid_s.parse::<i32>()
+            {
+                daemon
+                    .platform
+                    .terminate_process(pid, force)
+                    .map_err(|e| e.to_string())?;
+                return Ok(format!(
+                    "Sent {} to PID {pid}",
+                    if force { "SIGKILL" } else { "SIGTERM" }
+                ));
+            }
+            Err("Invalid port entry".into())
+        }
+        "copy_pid" => {
+            if let Some(rest) = item_id.strip_prefix("port:")
+                && let Some((pid_s, _)) = rest.split_once(':')
+            {
+                daemon
+                    .platform
+                    .write_clipboard_text(pid_s)
+                    .map_err(|e| e.to_string())?;
+                return Ok(format!("Copied PID {pid_s}"));
+            }
+            Err("Invalid port entry".into())
+        }
+        "launch" => {
+            if let Some(entry) = daemon.search.read().get_entry(&item_id).cloned()
+                && let CatalogPayload::App(app_info) = entry.payload
+            {
+                daemon.hide_panel(&app);
+                daemon
+                    .platform
+                    .launch_application(&app_info.path)
+                    .map_err(|e| e.to_string())?;
+                return Ok("Launched".into());
+            }
+            Err("App not found".into())
+        }
+        "reveal_finder" => {
+            if let Some(entry) = daemon.search.read().get_entry(&item_id).cloned()
+                && let CatalogPayload::App(app_info) = entry.payload
+            {
+                daemon.hide_panel(&app);
+                daemon
+                    .platform
+                    .reveal_in_finder(&app_info.path)
+                    .map_err(|e| e.to_string())?;
+                return Ok("Revealed in Finder".into());
+            }
+            Err("App not found".into())
+        }
+        "copy_path" => {
+            if let Some(entry) = daemon.search.read().get_entry(&item_id).cloned()
+                && let CatalogPayload::App(app_info) = entry.payload
+            {
+                let p = app_info.path.to_string_lossy().to_string();
+                daemon
+                    .platform
+                    .write_clipboard_text(&p)
+                    .map_err(|e| e.to_string())?;
+                return Ok("Path copied".into());
+            }
+            Err("Path unavailable".into())
+        }
+        "open_terminal" => {
+            if let Some(entry) = daemon.search.read().get_entry(&item_id).cloned()
+                && let CatalogPayload::App(app_info) = entry.payload
+                && let Some(parent) = app_info.path.parent()
+            {
+                daemon.hide_panel(&app);
+                daemon
+                    .platform
+                    .open_in_terminal(parent)
+                    .map_err(|e| e.to_string())?;
+                return Ok("Opened in Terminal".into());
+            }
+            Err("Directory unavailable".into())
+        }
+        "open_source" => {
+            let path = if source == "snippets" {
+                daemon
+                    .workspace
+                    .read()
+                    .snippets
+                    .iter()
+                    .find(|s| s.id == item_id)
+                    .map(|s| s.source_path.clone())
+            } else {
+                daemon.search.read().get_entry(&item_id).and_then(|e| match &e.payload {
+                    CatalogPayload::Prompt(p) => Some(p.source_path.clone()),
+                    CatalogPayload::Script(s) => Some(s.path.clone()),
+                    CatalogPayload::Snippet(s) => Some(s.source_path.clone()),
+                    _ => None,
+                })
+            };
+            if let Some(p) = path {
+                daemon.hide_panel(&app);
+                daemon
+                    .platform
+                    .launch_application(&p)
+                    .map_err(|e| e.to_string())?;
+                return Ok("Opened source".into());
+            }
+            Err("Source file not found".into())
+        }
+        "open_config" => {
+            daemon.hide_panel(&app);
+            daemon
+                .platform
+                .launch_application(&daemon.paths.config_file())
+                .map_err(|e| e.to_string())?;
+            Ok("Opened config.toml".into())
+        }
+        _ if action_id.starts_with("copy_color:") => {
+            let fmt = action_id.trim_start_matches("copy_color:");
+            let entry = daemon
+                .db
+                .get_clipboard_item(&item_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "Entry not found".to_string())?;
+            let raw = daemon
+                .db
+                .load_clipboard_full_text(&entry)
+                .map_err(|e| e.to_string())?;
+            let color = parse_color(&raw)
+                .or_else(|| entry.color_hex.as_deref().and_then(parse_color))
+                .ok_or_else(|| "Invalid color".to_string())?;
+            let val = match fmt {
+                "rgb" => color.rgb,
+                "hsl" => color.hsl,
+                "oklch" => color.oklch,
+                _ => color.hex,
+            };
+            daemon
+                .platform
+                .write_clipboard_text(&val)
+                .map_err(|e| e.to_string())?;
+            Ok(format!("Copied {val}"))
+        }
+        _ if action_id.starts_with("script_action:") => {
+            let act_id = action_id.trim_start_matches("script_action:");
+            let found = daemon
+                .active_script_items
+                .read()
+                .iter()
+                .find(|i| i.id == item_id)
+                .and_then(|i| i.actions.iter().find(|a| a.id == act_id))
+                .cloned()
+                .ok_or_else(|| "Action not found".to_string())?;
+            if let Some(copy_text) = found.copy {
+                daemon
+                    .platform
+                    .write_clipboard_text(&copy_text)
+                    .map_err(|e| e.to_string())?;
+                return Ok("Copied".into());
+            }
+            if let Some(url) = found.open_url {
+                daemon.hide_panel(&app);
+                daemon.platform.open_url(&url).map_err(|e| e.to_string())?;
+                return Ok("Opened".into());
+            }
+            if let Some(cmd) = found.command {
+                let _ = std::process::Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg(&cmd)
+                    .spawn();
+                return Ok(format!("Ran {}", found.title));
+            }
+            Ok("Done".into())
+        }
+        _ => Err(format!("Unsupported action: {action_id}")),
+    }
+}
+
+#[tauri::command]
+fn stream_retry_or_followup(
+    app: AppHandle,
+    daemon: State<'_, Arc<BeckDaemon>>,
+    prompt_id: String,
+    previous_output: Option<String>,
+    followup_instruction: Option<String>,
+    use_fallback: bool,
+) -> Result<ExecuteResponse, String> {
+    let prompt = daemon
+        .workspace
+        .read()
+        .prompts
+        .iter()
+        .find(|p| p.id == prompt_id)
+        .cloned()
+        .ok_or_else(|| format!("Prompt '{prompt_id}' not found"))?;
+
+    let followup_body = match (previous_output, followup_instruction) {
+        (Some(prev), Some(instr)) if !instr.trim().is_empty() => Some(format!(
+            "Previous output:\n{prev}\n\nFollow-up instruction:\n{}",
+            instr.trim()
+        )),
+        _ => None,
+    };
+
+    let prev_input = daemon.last_prompt_input.read().get(&prompt_id).cloned();
+    daemon
+        .launch_prompt_stream(&app, prompt, prev_input, use_fallback, followup_body)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn stream_finish_action(
+    app: AppHandle,
+    daemon: State<'_, Arc<BeckDaemon>>,
+    text: String,
+    replace_selection: bool,
+) -> Result<String, String> {
+    daemon.hide_panel(&app);
+    if replace_selection {
+        daemon
+            .platform
+            .replace_selection(&text)
+            .map_err(|e| e.to_string())?;
+        Ok("Replaced selection".into())
+    } else {
+        daemon
+            .platform
+            .write_clipboard_text(&text)
+            .map_err(|e| e.to_string())?;
+        Ok("Copied".into())
+    }
+}
+
+#[tauri::command]
+fn cancel_active_stream(daemon: State<'_, Arc<BeckDaemon>>) -> bool {
+    daemon.runner.cancel_active()
+}
+
+#[tauri::command]
+fn panel_resize(app: AppHandle, height: f64) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = handle.get_webview_window("main")
+            && let Ok(ns_win) = win.ns_window()
+        {
+            unsafe {
+                beck_platform::panel::reposition_panel_top_22_percent(ns_win, height);
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn panel_hide(app: AppHandle, daemon: State<'_, Arc<BeckDaemon>>) {
+    daemon.hide_panel(&app);
+}
+
+#[tauri::command]
+fn panel_ready_flush(daemon: State<'_, Arc<BeckDaemon>>) -> String {
+    daemon
+        .event_tap_state
+        .read()
+        .as_ref()
+        .map(|s| s.flush_prebuffer())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_panel_theme(app: AppHandle, dark: bool) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = handle.get_webview_window("main")
+            && let Ok(ns_win) = win.ns_window()
+        {
+            unsafe {
+                beck_platform::panel::set_panel_vibrancy_mode(ns_win, dark);
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn open_config_file(app: AppHandle, daemon: State<'_, Arc<BeckDaemon>>) -> Result<(), String> {
+    daemon.hide_panel(&app);
+    daemon
+        .platform
+        .launch_application(&daemon.paths.config_file())
+        .map_err(|e| e.to_string())
+}
+
 pub fn run() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    let daemon = BeckDaemon::init().expect("failed to initialize beck daemon");
+    let daemon_setup = Arc::clone(&daemon);
+
     tauri::Builder::default()
+        .manage(daemon)
+        .setup(move |app| {
+            // Hide dock icon (LSUIElement accessory app) so panel never switches Spaces
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let dark_default = daemon_setup.workspace.read().config.general.theme != "light";
+            if let Some(win) = app.get_webview_window("main")
+                && let Ok(ns_win) = win.ns_window()
+            {
+                unsafe {
+                    let _ = beck_platform::panel::configure_non_activating_panel(
+                        ns_win,
+                        dark_default,
+                    );
+                }
+            }
+
+            daemon_setup.start_background_services(app.handle().clone());
+
+            // Show panel once on launch so user immediately sees beck ready (zero cold blank)
+            daemon_setup.show_panel(app.handle());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_bootstrap_state,
+            query_root,
+            execute_root_item,
+            execute_calc_action,
+            execute_fallback,
+            query_split_items,
+            get_split_preview,
+            execute_split_item,
+            get_secondary_actions,
+            execute_secondary_action,
+            stream_retry_or_followup,
+            stream_finish_action,
+            cancel_active_stream,
+            panel_resize,
+            panel_hide,
+            panel_ready_flush,
+            set_panel_theme,
+            open_config_file,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running beck");
 }

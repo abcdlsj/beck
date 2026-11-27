@@ -1,0 +1,139 @@
+export type CatalogKind =
+  | 'app'
+  | 'window'
+  | 'port'
+  | 'clipboard'
+  | 'snippet'
+  | 'quicklink'
+  | 'prompt'
+  | 'script'
+  | 'builtin';
+
+export interface BootstrapState {
+  theme: string;
+  hotkey: string;
+  config_path: string;
+  frontmost_app: string | null;
+  has_selection: boolean;
+  selection_chars: number;
+}
+
+export interface CalcResult {
+  input_normalized: string;
+  category_label: string;
+  result_primary: string;
+  detail_secondary: string | null;
+  warning: string | null;
+}
+
+export interface ProjectedItem {
+  id: string;
+  kind: CatalogKind;
+  badge: string;
+  title: string;
+  subtitle: string;
+  pinned_alias: string | null;
+  icon_path: string | null;
+  color_hex: string | null;
+  arg_slots: string[];
+  danger_secondary: boolean;
+}
+
+export interface FallbackRow {
+  id: string;
+  kind: 'web' | 'ai';
+  title: string;
+  subtitle: string;
+  badge: string;
+}
+
+export interface RootQueryResponse {
+  calc: CalcResult | null;
+  items: ProjectedItem[];
+  fallback_rows: FallbackRow[];
+  is_port_mode: boolean;
+}
+
+export type ExecuteResponse =
+  | { kind: 'done'; hide_panel: boolean; feedback: string | null }
+  | { kind: 'enter_split_inspector'; source: string; title: string }
+  | { kind: 'enter_inline_slots'; item_id: string; title: string; slots: string[] }
+  | {
+      kind: 'enter_stream_canvas';
+      run_id: string;
+      prompt_id: string;
+      title: string;
+      context_badge: string;
+      provider_label: string;
+      output_mode: 'canvas' | 'replace_selection' | 'copy_and_close';
+      has_fallback: boolean;
+    };
+
+export interface SplitListItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  kind: string;
+  color_hex: string | null;
+  pinned: boolean;
+  time_label: string;
+}
+
+export interface ParsedColor {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+  hex: string;
+  rgb: string;
+  hsl: string;
+  oklch: string;
+}
+
+export type SplitPreviewBody =
+  | { preview_type: 'text'; content: string; language: string | null }
+  | { preview_type: 'markdown'; content: string }
+  | { preview_type: 'image'; data_uri: string; width: number; height: number; size_label: string }
+  | { preview_type: 'color'; color: ParsedColor };
+
+export interface SplitPreviewMeta {
+  source_label: string;
+  time_label: string;
+  size_label: string;
+}
+
+export interface SplitPreviewResponse {
+  id: string;
+  body: SplitPreviewBody;
+  meta: SplitPreviewMeta;
+}
+
+export interface SecondaryAction {
+  id: string;
+  title: string;
+  shortcut: string | null;
+  danger: boolean;
+}
+
+export interface WakePayload {
+  theme: string;
+  prebuffered: string;
+  frontmost_app: string | null;
+  has_selection: boolean;
+  selection_chars: number;
+}
+
+export interface FooterFeedbackEvent {
+  message: string;
+  is_error: boolean;
+}
+
+export type StreamEvent =
+  | { type: 'started'; run_id: string; title: string; context_badge: string; provider_label: string }
+  | { type: 'chunk'; run_id: string; delta: string }
+  | { type: 'script_item'; run_id: string; item: { id: string; title: string; subtitle?: string } }
+  | { type: 'done'; run_id: string; elapsed_ms: number; total_chars: number }
+  | { type: 'error'; run_id: string; message: string; status_code: number | null; exit_code: number | null }
+  | { type: 'cancelled'; run_id: string };
+
+export type ViewMode = 'root' | 'split' | 'canvas' | 'slots';

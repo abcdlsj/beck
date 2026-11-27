@@ -1,0 +1,168 @@
+/* beck Visual Design System — Quiet Precision (DESIGN.md Chapter 5) */
+
+:root {
+  --font-ui: "Avenir Next", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
+
+  /* Dark HUD (Default) */
+  --bg-glass: rgba(18, 18, 20, 0.84);
+  --border-outer: rgba(255, 255, 255, 0.14);
+  --shadow-outer: 0 20px 56px rgba(0, 0, 0, 0.52), 0 4px 16px rgba(0, 0, 0, 0.36);
+  --divider: rgba(255, 255, 255, 0.07);
+  --row-selected: rgba(255, 255, 255, 0.09);
+  --text-primary: #F2F2F5;
+  --text-secondary: #9A9AA2;
+  --text-tertiary: #63636B;
+  --surface-slot: rgba(0, 0, 0, 0.28);
+  --surface-popover: rgba(24, 24, 27, 0.96);
+  --border-keycap: rgba(255, 255, 255, 0.11);
+  --danger: #FF6B6B;
+  --warn: #F5A623;
+
+  /* Muted dual-tone syntax tokens (low saturation) */
+  --syn-keyword: #C7C9D1;
+  --syn-string: #9FB8AD;
+  --syn-number: #C4B49A;
+  --syn-comment: #63636B;
+
+  /* Checkerboard for transparent PNG preview */
+  --checker-a: rgba(255, 255, 255, 0.05);
+  --checker-b: rgba(0, 0, 0, 0.16);
+}
+
+:root[data-theme="light"] {
+  --bg-glass: rgba(250, 250, 252, 0.86);
+  --border-outer: rgba(0, 0, 0, 0.10);
+  --shadow-outer: 0 18px 48px rgba(0, 0, 0, 0.14), 0 3px 12px rgba(0, 0, 0, 0.08);
+  --divider: rgba(0, 0, 0, 0.06);
+  --row-selected: rgba(0, 0, 0, 0.065);
+  --text-primary: #161618;
+  --text-secondary: #686870;
+  --text-tertiary: #9898A0;
+  --surface-slot: rgba(0, 0, 0, 0.04);
+  --surface-popover: rgba(252, 252, 254, 0.97);
+  --border-keycap: rgba(0, 0, 0, 0.10);
+  --danger: #D9383A;
+  --warn: #C87A0A;
+
+  --syn-keyword: #2C2E36;
+  --syn-string: #3A6B58;
+  --syn-number: #7A5C32;
+  --syn-comment: #9898A0;
+
+  --checker-a: rgba(0, 0, 0, 0.04);
+  --checker-b: rgba(0, 0, 0, 0.09);
+}
+
+/* Four hard anti-WebView locks (Section 5.1) */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  outline: none !important;
+  -webkit-user-drag: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 680px;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: var(--font-ui);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overscroll-behavior: none;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.selectable-preview,
+.selectable-preview * {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+}
+
+/* 2px translucent scrollbar only on active scroll (Section 5.2) */
+.scroll-area {
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: none;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.scroll-area:hover,
+.scroll-area.is-scrolling {
+  scrollbar-color: var(--text-tertiary) transparent;
+}
+
+.scroll-area::-webkit-scrollbar {
+  width: 2px;
+  height: 2px;
+}
+
+.scroll-area::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scroll-area::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 2px;
+}
+
+.scroll-area:hover::-webkit-scrollbar-thumb,
+.scroll-area.is-scrolling::-webkit-scrollbar-thumb {
+  background: var(--text-tertiary);
+}
+
+/* Wake 90ms & Hide 60ms animations; zero internal transitions (Section 6.6) */
+@keyframes panel-wake {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes panel-hide {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.99);
+  }
+}
+
+@keyframes breathing-dot {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.88);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes caret-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.2;
+  }
+}

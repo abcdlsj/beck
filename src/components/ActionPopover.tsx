@@ -1,0 +1,158 @@
+import { For, Show, createEffect, createMemo, createSignal } from 'solid-js';
+import type { SecondaryAction } from '../types/ipc';
+
+interface ActionPopoverProps {
+  open: boolean;
+  actions: SecondaryAction[];
+  onExecute: (action: SecondaryAction, extra?: string) => void;
+  onClose: () => void;
+}
+
+export function ActionPopover(props: ActionPopoverProps) {
+  const [filter, setFilter] = createSignal('');
+  const [selectedIdx, setSelectedIdx] = createSignal(0);
+  const [aliasMode, setAliasMode] = createSignal(false);
+  const [aliasInput, setAliasInput] = createSignal('');
+
+  let filterEl: HTMLInputElement | undefined;
+  let aliasEl: HTMLInputElement | undefined;
+
+  const filtered = createMemo(() => {
+    const q = filter().trim().toLowerCase();
+    if (!q) return props.actions;
+    return props.actions.filter((a) => a.title.toLowerCase().includes(q));
+  });
+
+  createEffect(() => {
+    if (props.open) {
+      setFilter('');
+      setSelectedIdx(0);
+      setAliasMode(false);
+      setAliasInput('');
+      queueMicrotask(() => filterEl?.focus());
+    }
+  });
+
+  createEffect(() => {
+    const len = filtered().length;
+    if (selectedIdx() >= len) {
+      setSelectedIdx(Math.max(0, len - 1));
+    }
+  });
+
+  const triggerAction = (act: SecondaryAction | undefined) => {
+    if (!act) return;
+    if (act.id === 'pin_alias') {
+      setAliasMode(true);
+      queueMicrotask(() => aliasEl?.focus());
+      return;
+    }
+    props.onExecute(act);
+  };
+
+  const handleKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (aliasMode()) {
+        setAliasMode(false);
+        queueMicrotask(() => filterEl?.focus());
+      } else {
+        props.onClose();
+      }
+      return;
+    }
+
+    if (aliasMode()) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        const val = aliasInput().trim();
+        if (val) {
+          props.onExecute(
+            { id: 'pin_alias', title: 'Pin Alias', shortcut: null, danger: false },
+            val,
+          );
+        }
+      }
+      return;
+    }
+
+    const list = filtered();
+    const isDown =
+      e.key === 'ArrowDown' || (e.ctrlKey && (e.key === 'n' || e.key === 'j'));
+    const isUp =
+      e.key === 'ArrowUp' || (e.ctrlKey && (e.key === 'p' || e.key === 'k'));
+
+    if (isDown) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (list.length > 0) setSelectedIdx((i) => (i + 1) % list.length);
+    } else if (isUp) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (list.length > 0) setSelectedIdx((i) => (i - 1 + list.length) % list.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      triggerAction(list[selectedIdx()]);
+    }
+  };
+
+  return (
+    <Show when={props.open}>
+      <div class="action-popover" onKeyDown={handleKeyDown}>
+        <Show
+          when={!aliasMode()}
+          fallback={
+            <div class="alias-prompt-bar">
+              <div class="alias-prompt-label">Pin deterministic alias (ranks #0):</div>
+              <input
+                ref={aliasEl}
+                class="alias-prompt-input"
+                type="text"
+                placeholder="e.g. c, tr, cb"
+                value={aliasInput()}
+                onInput={(e) => setAliasInput(e.currentTarget.value)}
+              />
+            </div>
+          }
+        >
+          <input
+            ref={filterEl}
+            class="action-popover-filter"
+            type="text"
+            spellcheck={false}
+            autocomplete="off"
+            placeholder="Filter actions…"
+            value={filter()}
+            onInput={(e) => {
+              setFilter(e.currentTarget.value);
+              setSelectedIdx(0);
+            }}
+          />
+          <div class="action-popover-list scroll-area">
+            <For each={filtered()}>
+              {(act, i) => (
+                <div
+                  class="action-popover-item"
+                  classList={{
+                    selected: selectedIdx() === i(),
+                    danger: act.danger,
+                  }}
+                  onMouseEnter={() => setSelectedIdx(i())}
+                  onClick={() => triggerAction(act)}
+                >
+                  <span>{act.title}</span>
+                  <Show when={act.shortcut}>
+                    {(sc) => <span class="keycap">{sc()}</span>}
+                  </Show>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+      </div>
+    </Show>
+  );
+}
