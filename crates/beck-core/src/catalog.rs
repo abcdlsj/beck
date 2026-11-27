@@ -74,6 +74,7 @@ pub enum CatalogPayload {
     TriggerGitSync,
     TriggerS3Sync,
     ReloadConfig,
+    QuitApp,
 }
 
 /// Lightweight projected slice item sent across IPC (a few KB per query per Section 2.1).
@@ -158,19 +159,28 @@ impl CatalogEntry {
             Self::make_builtin(
                 "builtin:settings",
                 CatalogKind::Builtin,
-                "Settings 设置",
-                "Appearance (Dark / Light), hotkey & preferences",
-                Some("set"),
+                "Settings & Config 设置",
+                "Appearance (日间/夜间), hotkey, shuangpin & config",
+                Some("cfg"),
                 CatalogPayload::OpenSettings,
                 scheme,
             ),
             Self::make_builtin(
                 "builtin:open-config",
                 CatalogKind::Builtin,
-                "Open Config File",
-                "~/.config/beck/config.toml",
-                Some("cfg"),
+                "Edit config.toml in Editor",
+                "Open ~/.config/beck/config.toml in external editor",
+                None,
                 CatalogPayload::OpenConfigFile,
+                scheme,
+            ),
+            Self::make_builtin(
+                "builtin:quit",
+                CatalogKind::Builtin,
+                "Quit beck",
+                "Exit background beck process",
+                None,
+                CatalogPayload::QuitApp,
                 scheme,
             ),
             Self::make_builtin(

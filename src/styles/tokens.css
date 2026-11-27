@@ -4,18 +4,19 @@
   --font-ui: "Avenir Next", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
 
-  /* Dark HUD (Default) */
-  --bg-glass: rgba(18, 18, 20, 0.84);
-  --border-outer: rgba(255, 255, 255, 0.14);
-  --shadow-outer: 0 20px 56px rgba(0, 0, 0, 0.52), 0 4px 16px rgba(0, 0, 0, 0.36);
-  --divider: rgba(255, 255, 255, 0.07);
-  --row-selected: rgba(255, 255, 255, 0.09);
-  --text-primary: #F2F2F5;
-  --text-secondary: #9A9AA2;
-  --text-tertiary: #63636B;
-  --surface-slot: rgba(0, 0, 0, 0.28);
-  --surface-popover: rgba(24, 24, 27, 0.96);
-  --border-keycap: rgba(255, 255, 255, 0.11);
+  /* Dark HUD (Default) — high legibility in dark environments */
+  --bg-glass: rgba(20, 20, 23, 0.90);
+  --border-outer: rgba(255, 255, 255, 0.16);
+  --shadow-outer: 0 20px 56px rgba(0, 0, 0, 0.56), 0 4px 16px rgba(0, 0, 0, 0.40);
+  --divider: rgba(255, 255, 255, 0.09);
+  --row-selected: rgba(255, 255, 255, 0.13);
+  --text-primary: #F8F8FA;
+  --text-list-title: #E6E6EC;
+  --text-secondary: #B4B4BE;
+  --text-tertiary: #84848F;
+  --surface-slot: rgba(255, 255, 255, 0.07);
+  --surface-popover: rgba(26, 26, 30, 0.97);
+  --border-keycap: rgba(255, 255, 255, 0.16);
   --danger: #FF6B6B;
   --warn: #F5A623;
 
@@ -37,8 +38,9 @@
   --divider: rgba(0, 0, 0, 0.06);
   --row-selected: rgba(0, 0, 0, 0.065);
   --text-primary: #161618;
-  --text-secondary: #686870;
-  --text-tertiary: #9898A0;
+  --text-list-title: #242428;
+  --text-secondary: #5C5C64;
+  --text-tertiary: #84848D;
   --surface-slot: rgba(0, 0, 0, 0.04);
   --surface-popover: rgba(252, 252, 254, 0.97);
   --border-keycap: rgba(0, 0, 0, 0.10);

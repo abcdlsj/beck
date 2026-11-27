@@ -944,6 +944,13 @@ impl BeckDaemon {
                     feedback: Some("Configuration reloaded".into()),
                 })
             }
+            CatalogPayload::QuitApp => {
+                app_handle.exit(0);
+                Ok(ExecuteResponse::Done {
+                    hide_panel: true,
+                    feedback: None,
+                })
+            }
             CatalogPayload::TriggerGitSync => {
                 let cfg = self.workspace.read().config.sync.git.clone();
                 let res = run_git_sync_once(&self.paths.config_dir, &cfg)?;

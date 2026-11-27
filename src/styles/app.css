@@ -202,9 +202,9 @@
 }
 
 .row-app-icon {
-  width: 20px;
-  height: 20px;
-  border-radius: 4.5px;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
   object-fit: contain;
 }
 
@@ -228,7 +228,7 @@
   font-size: 13.5px;
   line-height: 20px;
   font-weight: 500;
-  color: var(--text-secondary);
+  color: var(--text-list-title);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -243,7 +243,7 @@
   font-size: 12.5px;
   line-height: 18px;
   font-weight: 400;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -252,7 +252,7 @@
 }
 
 .list-row.selected .row-subtitle {
-  color: var(--text-secondary);
+  color: var(--text-list-title);
 }
 
 .row-meta-right {
@@ -413,7 +413,7 @@
   font-size: 13px;
   line-height: 18px;
   font-weight: 500;
-  color: var(--text-secondary);
+  color: var(--text-list-title);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
