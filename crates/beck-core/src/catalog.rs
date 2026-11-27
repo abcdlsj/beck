@@ -69,6 +69,7 @@ pub enum CatalogPayload {
     Script(ScriptDef),
     OpenClipboardHistory,
     OpenSnippetsBrowser,
+    OpenSettings,
     OpenConfigFile,
     TriggerGitSync,
     TriggerS3Sync,
@@ -152,6 +153,15 @@ impl CatalogEntry {
                 "Inspect and insert parameterized snippets",
                 Some("sn"),
                 CatalogPayload::OpenSnippetsBrowser,
+                scheme,
+            ),
+            Self::make_builtin(
+                "builtin:settings",
+                CatalogKind::Builtin,
+                "Settings 设置",
+                "Appearance (Dark / Light), hotkey & preferences",
+                Some("set"),
+                CatalogPayload::OpenSettings,
                 scheme,
             ),
             Self::make_builtin(

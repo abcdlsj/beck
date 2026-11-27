@@ -215,13 +215,15 @@ mod mac {
     ///
     /// # Safety
     /// Must be called on the main thread with a valid `NSWindow*`.
-    pub unsafe fn hide_panel(ns_window_ptr: *mut c_void) {
+    pub unsafe fn hide_panel(ns_window_ptr: *mut c_void, restore_prev_app: bool) {
         if ns_window_ptr.is_null() {
             return;
         }
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
         win.orderOut(None);
-        restore_previous_frontmost_app();
+        if restore_prev_app {
+            restore_previous_frontmost_app();
+        }
     }
 }
 
@@ -291,7 +293,22 @@ pub unsafe fn show_panel_non_activating(ns_window_ptr: *mut core::ffi::c_void) {
 pub unsafe fn hide_panel(ns_window_ptr: *mut core::ffi::c_void) {
     #[cfg(target_os = "macos")]
     unsafe {
-        mac::hide_panel(ns_window_ptr);
+        mac::hide_panel(ns_window_ptr, true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = ns_window_ptr;
+    }
+}
+
+/// Hides the panel without restoring the previous app (used when user clicked into another app).
+///
+/// # Safety
+/// `ns_window_ptr` must be a valid `NSWindow*` on the macOS main thread.
+pub unsafe fn hide_panel_without_restoring(ns_window_ptr: *mut core::ffi::c_void) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        mac::hide_panel(ns_window_ptr, false);
     }
     #[cfg(not(target_os = "macos"))]
     {

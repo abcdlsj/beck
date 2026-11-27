@@ -99,6 +99,13 @@ export function HeaderBar(props: HeaderBarProps) {
         </Show>
       </Show>
 
+      <Show when={props.mode === 'settings'}>
+        <span class="header-capsule">Settings · 设置</span>
+        <span class="header-capsule-muted" style={{ 'font-size': '12.5px' }}>
+          实时保存至 ~/.config/beck/config.toml
+        </span>
+      </Show>
+
       <Show when={props.mode === 'slots'}>
         <span class="header-capsule">{props.slotTitle}</span>
         <div class="slots-row">

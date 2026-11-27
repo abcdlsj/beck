@@ -54,10 +54,26 @@ export interface RootQueryResponse {
   is_port_mode: boolean;
 }
 
+export interface SettingsSnapshot {
+  theme: 'system' | 'dark' | 'light' | string;
+  hotkey: string;
+  shuangpin_scheme: 'xiaohe' | 'microsoft' | 'none' | string;
+  retention_days: number;
+  config_path: string;
+}
+
+export interface SettingsPatch {
+  theme?: string;
+  hotkey?: string;
+  shuangpin_scheme?: string;
+  retention_days?: number;
+}
+
 export type ExecuteResponse =
   | { kind: 'done'; hide_panel: boolean; feedback: string | null }
   | { kind: 'enter_split_inspector'; source: string; title: string }
   | { kind: 'enter_inline_slots'; item_id: string; title: string; slots: string[] }
+  | { kind: 'enter_settings' }
   | {
       kind: 'enter_stream_canvas';
       run_id: string;
@@ -136,4 +152,4 @@ export type StreamEvent =
   | { type: 'error'; run_id: string; message: string; status_code: number | null; exit_code: number | null }
   | { type: 'cancelled'; run_id: string };
 
-export type ViewMode = 'root' | 'split' | 'canvas' | 'slots';
+export type ViewMode = 'root' | 'split' | 'canvas' | 'slots' | 'settings';

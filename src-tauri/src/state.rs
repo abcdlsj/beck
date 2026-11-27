@@ -59,6 +59,23 @@ pub struct RootQueryResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsSnapshot {
+    pub theme: String,
+    pub hotkey: String,
+    pub shuangpin_scheme: String,
+    pub retention_days: u32,
+    pub config_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsPatch {
+    pub theme: Option<String>,
+    pub hotkey: Option<String>,
+    pub shuangpin_scheme: Option<String>,
+    pub retention_days: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExecuteResponse {
     Done {
@@ -74,6 +91,7 @@ pub enum ExecuteResponse {
         title: String,
         slots: Vec<String>,
     },
+    EnterSettings,
     EnterStreamCanvas {
         run_id: String,
         prompt_id: String,
@@ -164,6 +182,7 @@ pub struct BeckDaemon {
     pub last_prompt_input: RwLock<HashMap<String, String>>,
     pub event_tap_state: RwLock<Option<Arc<EventTapState>>>,
     pub git_debouncer: RwLock<Option<GitSyncDebouncer>>,
+    last_shown_at: Mutex<std::time::Instant>,
     _config_watcher: Mutex<Option<ConfigWatcher>>,
     _app_watcher: Mutex<Option<AppDirectoryWatcher>>,
     _clipboard_monitor: Mutex<Option<ClipboardMonitor>>,
@@ -221,6 +240,9 @@ impl BeckDaemon {
             last_prompt_input: RwLock::new(HashMap::new()),
             event_tap_state: RwLock::new(None),
             git_debouncer: RwLock::new(None),
+            last_shown_at: Mutex::new(
+                std::time::Instant::now() - std::time::Duration::from_secs(10),
+            ),
             _config_watcher: Mutex::new(None),
             _app_watcher: Mutex::new(None),
             _clipboard_monitor: Mutex::new(None),
@@ -566,6 +588,7 @@ impl BeckDaemon {
         let frontmost_app = ctx.frontmost_app_name.clone();
         *self.context.write() = ctx;
 
+        *self.last_shown_at.lock() = std::time::Instant::now();
         if let Some(ref tap) = *self.event_tap_state.read() {
             tap.set_panel_visible(true);
         }
@@ -629,6 +652,100 @@ impl BeckDaemon {
                 }
             }
         });
+    }
+
+    /// Auto-hides beck when the user clicks into another application without stealing focus back.
+    pub fn hide_panel_on_blur(&self, app_handle: &AppHandle) {
+        if self.last_shown_at.lock().elapsed() < std::time::Duration::from_millis(250) {
+            return;
+        }
+        let was_visible = self
+            .event_tap_state
+            .read()
+            .as_ref()
+            .map(|s| s.panel_visible.load(std::sync::atomic::Ordering::SeqCst))
+            .unwrap_or(true);
+        if !was_visible {
+            return;
+        }
+        self.runner.cancel_active();
+        if let Some(ref tap) = *self.event_tap_state.read() {
+            tap.set_panel_visible(false);
+        }
+        let handle_ui = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            if let Some(win) = handle_ui.get_webview_window("main") {
+                if let Ok(ns_win) = win.ns_window() {
+                    unsafe {
+                        beck_platform::panel::hide_panel_without_restoring(ns_win);
+                    }
+                } else {
+                    let _ = win.hide();
+                }
+            }
+        });
+    }
+
+    pub fn get_settings(&self) -> SettingsSnapshot {
+        let ws = self.workspace.read();
+        SettingsSnapshot {
+            theme: ws.config.general.theme.clone(),
+            hotkey: ws.config.general.hotkey.clone(),
+            shuangpin_scheme: ws.config.general.shuangpin_scheme.clone(),
+            retention_days: ws.config.clipboard.retention_days,
+            config_path: self.paths.config_file().to_string_lossy().to_string(),
+        }
+    }
+
+    pub fn update_settings(&self, patch: SettingsPatch) -> Result<SettingsSnapshot> {
+        let mut rebuild_needed = false;
+        let mut new_hotkey: Option<String> = None;
+
+        let snapshot = {
+            let mut ws = self.workspace.write();
+            if let Some(theme) = patch.theme {
+                if matches!(theme.as_str(), "system" | "dark" | "light") {
+                    ws.config.general.theme = theme;
+                }
+            }
+            if let Some(hotkey) = patch.hotkey {
+                let hk = hotkey.trim().to_string();
+                if !hk.is_empty() {
+                    ws.config.general.hotkey = hk.clone();
+                    new_hotkey = Some(hk);
+                }
+            }
+            if let Some(scheme) = patch.shuangpin_scheme {
+                if matches!(scheme.as_str(), "xiaohe" | "microsoft" | "none") {
+                    ws.config.general.shuangpin_scheme = scheme;
+                    rebuild_needed = true;
+                }
+            }
+            if let Some(days) = patch.retention_days {
+                ws.config.clipboard.retention_days = days.clamp(1, 3650);
+            }
+            ws.config.save(&self.paths.config_file())?;
+            SettingsSnapshot {
+                theme: ws.config.general.theme.clone(),
+                hotkey: ws.config.general.hotkey.clone(),
+                shuangpin_scheme: ws.config.general.shuangpin_scheme.clone(),
+                retention_days: ws.config.clipboard.retention_days,
+                config_path: self.paths.config_file().to_string_lossy().to_string(),
+            }
+        };
+
+        if let Some(hk) = new_hotkey
+            && let Some(ref tap) = *self.event_tap_state.read()
+        {
+            tap.update_hotkey(&hk);
+        }
+        if rebuild_needed {
+            self.rebuild_catalog();
+        }
+        if let Some(ref deb) = *self.git_debouncer.read() {
+            deb.schedule_sync();
+        }
+        Ok(snapshot)
     }
 
     fn expand_silent_snippet(&self, keyword: &str) {
@@ -811,6 +928,7 @@ impl BeckDaemon {
                 source: "snippets".into(),
                 title: "Snippets".into(),
             }),
+            CatalogPayload::OpenSettings => Ok(ExecuteResponse::EnterSettings),
             CatalogPayload::OpenConfigFile => {
                 self.platform.launch_application(&self.paths.config_file())?;
                 self.hide_panel(app_handle);

@@ -19,6 +19,21 @@ pub struct BeckConfig {
     pub sync: SyncConfig,
 }
 
+impl BeckConfig {
+    /// Atomically persists the plain-text config back to `~/.config/beck/config.toml`.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let body = toml::to_string_pretty(self)
+            .with_context(|| format!("failed serializing {}", path.display()))?;
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, body)?;
+        fs::rename(&tmp, path)?;
+        Ok(())
+    }
+}
+
 impl Default for BeckConfig {
     fn default() -> Self {
         Self {

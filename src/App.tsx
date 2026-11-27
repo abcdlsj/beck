@@ -13,6 +13,8 @@ import type {
   FallbackRow,
   ProjectedItem,
   SecondaryAction,
+  SettingsPatch,
+  SettingsSnapshot,
   SplitListItem,
   SplitPreviewResponse,
   ViewMode,
@@ -23,6 +25,7 @@ import { SplitInspector } from './components/SplitInspector';
 import { StreamCanvas } from './components/StreamCanvas';
 import { ActionPopover } from './components/ActionPopover';
 import { FooterBar } from './components/FooterBar';
+import { SettingsView } from './components/SettingsView';
 
 const HEADER_H = 52;
 const FOOTER_H = 30;
@@ -79,6 +82,16 @@ export default function App() {
   const [slotValues, setSlotValues] = createSignal<Record<string, string>>({});
   const [focusedSlotIdx, setFocusedSlotIdx] = createSignal(0);
 
+  // Inline settings state
+  const [settings, setSettings] = createSignal<SettingsSnapshot>({
+    theme: 'system',
+    hotkey: 'Option+Space',
+    shuangpin_scheme: 'xiaohe',
+    retention_days: 30,
+    config_path: '~/.config/beck/config.toml',
+  });
+  const [recordingHotkey, setRecordingHotkey] = createSignal(false);
+
   // ⌘K Secondary action popover
   const [popoverOpen, setPopoverOpen] = createSignal(false);
   const [popoverActions, setPopoverActions] = createSignal<SecondaryAction[]>([]);
@@ -112,6 +125,9 @@ export default function App() {
   const desiredHeight = createMemo(() => {
     if (mode() === 'split' || mode() === 'canvas') {
       return HEADER_H + MAX_STAGE_H + FOOTER_H;
+    }
+    if (mode() === 'settings') {
+      return HEADER_H + 300 + FOOTER_H;
     }
     const rows =
       rootItems().length > 0
@@ -216,6 +232,9 @@ export default function App() {
         setFocusedSlotIdx(0);
         setMode('slots');
         break;
+      case 'enter_settings':
+        void openSettingsView();
+        break;
       case 'enter_stream_canvas':
         setSavedRootQuery(rootQuery());
         setCanvasRunId(res.run_id);
@@ -293,7 +312,7 @@ export default function App() {
   };
 
   const openActionPopover = async () => {
-    if (mode() === 'canvas' || mode() === 'slots') return;
+    if (mode() === 'canvas' || mode() === 'slots' || mode() === 'settings') return;
     let source = 'root';
     let itemId = '';
     if (mode() === 'split') {
@@ -335,6 +354,37 @@ export default function App() {
       showFeedback(String(err), true);
     }
     queueMicrotask(() => headerInputEl?.focus());
+  };
+
+  const openSettingsView = async () => {
+    try {
+      const snap = await api.getSettings();
+      setSettings(snap);
+    } catch {
+      // keep current state
+    }
+    setSavedRootQuery(rootQuery());
+    setPopoverOpen(false);
+    setMode('settings');
+  };
+
+  const handleSettingsUpdate = async (patch: SettingsPatch) => {
+    try {
+      const next = await api.updateSettings(patch);
+      setSettings(next);
+      if (patch.theme) {
+        applyTheme(next.theme);
+        showFeedback(`Appearance: ${next.theme}`);
+      } else if (patch.hotkey) {
+        showFeedback(`Hotkey updated: ${next.hotkey}`);
+      } else if (patch.shuangpin_scheme) {
+        showFeedback(`Shuangpin: ${next.shuangpin_scheme}`);
+      } else if (patch.retention_days) {
+        showFeedback(`Retention: ${next.retention_days}d`);
+      }
+    } catch (err) {
+      showFeedback(String(err), true);
+    }
   };
 
   const exitSubViewToRoot = () => {
@@ -415,6 +465,9 @@ export default function App() {
       return;
     }
 
+    // While recording a new hotkey in Settings, let SettingsView capture all keystrokes
+    if (recordingHotkey()) return;
+
     // Global 1-step escape: ⌘ + Esc hides unconditionally from any depth
     if (e.key === 'Escape' && e.metaKey) {
       e.preventDefault();
@@ -422,10 +475,14 @@ export default function App() {
       return;
     }
 
-    // ⌘, opens config.toml directly (Section 6.6)
+    // ⌘, toggles inline Settings view directly
     if (e.metaKey && e.key === ',') {
       e.preventDefault();
-      void api.openConfigFile();
+      if (mode() === 'settings') {
+        exitSubViewToRoot();
+      } else {
+        void openSettingsView();
+      }
       return;
     }
 
@@ -681,6 +738,14 @@ export default function App() {
         danger: false,
       };
     }
+    if (m === 'settings') {
+      return {
+        summary: `⌘, or Esc to return`,
+        primary: 'Back',
+        secondary: null,
+        danger: false,
+      };
+    }
     if (m === 'slots') {
       return {
         summary: `Tab to cycle · ⌫ to cancel`,
@@ -792,6 +857,15 @@ export default function App() {
             previewScrollRef={(el) => {
               previewScrollEl = el;
             }}
+          />
+        </Show>
+
+        <Show when={mode() === 'settings'}>
+          <SettingsView
+            settings={settings()}
+            onUpdate={(patch) => void handleSettingsUpdate(patch)}
+            onOpenConfigFile={() => void api.openConfigFile()}
+            onRecordingChange={setRecordingHotkey}
           />
         </Show>
 

@@ -6,6 +6,8 @@ import type {
   FooterFeedbackEvent,
   RootQueryResponse,
   SecondaryAction,
+  SettingsPatch,
+  SettingsSnapshot,
   SplitListItem,
   SplitPreviewResponse,
   StreamEvent,
@@ -85,6 +87,8 @@ export const api = {
   panelReadyFlush: () => invoke<string>('panel_ready_flush'),
   setPanelTheme: (dark: boolean) => invoke<void>('set_panel_theme', { dark }),
   openConfigFile: () => invoke<void>('open_config_file'),
+  getSettings: () => invoke<SettingsSnapshot>('get_settings'),
+  updateSettings: (patch: SettingsPatch) => invoke<SettingsSnapshot>('update_settings', { patch }),
 };
 
 export function onWake(cb: (payload: WakePayload) => void): Promise<UnlistenFn> {

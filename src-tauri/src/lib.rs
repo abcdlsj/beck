@@ -5,8 +5,8 @@ use beck_core::color::parse_color;
 use beck_core::platform_api::PlatformApi;
 use beck_core::template::render_template;
 use state::{
-    BeckDaemon, BootstrapState, ExecuteResponse, RootQueryResponse, SplitListItem,
-    SplitPreviewResponse,
+    BeckDaemon, BootstrapState, ExecuteResponse, RootQueryResponse, SettingsPatch,
+    SettingsSnapshot, SplitListItem, SplitPreviewResponse,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -575,6 +575,19 @@ fn open_config_file(app: AppHandle, daemon: State<'_, Arc<BeckDaemon>>) -> Resul
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn get_settings(daemon: State<'_, Arc<BeckDaemon>>) -> SettingsSnapshot {
+    daemon.get_settings()
+}
+
+#[tauri::command]
+fn update_settings(
+    daemon: State<'_, Arc<BeckDaemon>>,
+    patch: SettingsPatch,
+) -> Result<SettingsSnapshot, String> {
+    daemon.update_settings(patch).map_err(|e| e.to_string())
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -586,6 +599,7 @@ pub fn run() {
     let daemon = BeckDaemon::init().expect("failed to initialize beck daemon");
     let daemon_setup = Arc::clone(&daemon);
     let daemon_events = Arc::clone(&daemon);
+    let daemon_blur = Arc::clone(&daemon);
     let icons_dir = daemon.paths.icons_cache_dir();
 
     let app = tauri::Builder::default()
@@ -659,7 +673,14 @@ pub fn run() {
             panel_ready_flush,
             set_panel_theme,
             open_config_file,
+            get_settings,
+            update_settings,
         ])
+        .on_window_event(move |window, event| {
+            if let tauri::WindowEvent::Focused(false) = event {
+                daemon_blur.hide_panel_on_blur(window.app_handle());
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building beck");
 
