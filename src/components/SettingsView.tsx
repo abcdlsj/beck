@@ -1,4 +1,4 @@
-import { For, createSignal, onCleanup, onMount } from 'solid-js';
+import { For, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
 import type { SettingsPatch, SettingsSnapshot } from '../types/ipc';
 
 interface SettingsViewProps {
@@ -21,6 +21,25 @@ const SHUANGPIN_OPTIONS = [
 ] as const;
 
 const RETENTION_OPTIONS = [7, 30, 90, 365] as const;
+
+const INTERFACE_FONT_PRESETS = [
+  'Avenir Next',
+  'SF Pro Text',
+  'Inter',
+  'Helvetica Neue',
+  'PingFang SC',
+  '-apple-system',
+];
+
+const TEXT_FONT_PRESETS = [
+  'SF Mono',
+  'JetBrains Mono',
+  'Menlo',
+  'Fira Code',
+  'Avenir Next',
+  'New York',
+  'Georgia',
+];
 
 function formatHotkeyDisplay(spec: string): string {
   return spec
@@ -87,6 +106,13 @@ function keyEventToSpec(e: KeyboardEvent): string | null {
 
 export function SettingsView(props: SettingsViewProps) {
   const [recording, setRecording] = createSignal(false);
+  const [uiFontDraft, setUiFontDraft] = createSignal(props.settings.interface_font);
+  const [textFontDraft, setTextFontDraft] = createSignal(props.settings.text_font);
+
+  createEffect(() => {
+    setUiFontDraft(props.settings.interface_font);
+    setTextFontDraft(props.settings.text_font);
+  });
 
   const stopRecording = () => {
     setRecording(false);
@@ -96,6 +122,20 @@ export function SettingsView(props: SettingsViewProps) {
   const startRecording = () => {
     setRecording(true);
     props.onRecordingChange(true);
+  };
+
+  const commitUiFont = () => {
+    const val = uiFontDraft().trim();
+    if (val && val !== props.settings.interface_font) {
+      props.onUpdate({ interface_font: val });
+    }
+  };
+
+  const commitTextFont = () => {
+    const val = textFontDraft().trim();
+    if (val && val !== props.settings.text_font) {
+      props.onUpdate({ text_font: val });
+    }
   };
 
   const handleRecordKeyDown = (e: KeyboardEvent) => {
@@ -163,6 +203,59 @@ export function SettingsView(props: SettingsViewProps) {
         >
           {recording() ? 'Press shortcut… (Esc to cancel)' : formatHotkeyDisplay(props.settings.hotkey)}
         </button>
+      </div>
+
+      <div class="settings-row">
+        <div class="settings-meta">
+          <div class="settings-label">Interface Font</div>
+          <div class="settings-desc">Font family for launcher UI, search bar, lists, and labels</div>
+        </div>
+        <div class="font-input-group">
+          <input
+            class="settings-font-input"
+            list="beck-ui-fonts"
+            value={uiFontDraft()}
+            onInput={(e) => setUiFontDraft(e.currentTarget.value)}
+            onChange={commitUiFont}
+            onBlur={commitUiFont}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.stopPropagation();
+                commitUiFont();
+              }
+            }}
+          />
+          <datalist id="beck-ui-fonts">
+            <For each={INTERFACE_FONT_PRESETS}>{(f) => <option value={f} />}</For>
+          </datalist>
+        </div>
+      </div>
+
+      <div class="settings-row">
+        <div class="settings-meta">
+          <div class="settings-label">Text Font</div>
+          <div class="settings-desc">Font family for preview body, Markdown canvas, and code blocks</div>
+        </div>
+        <div class="font-input-group">
+          <input
+            class="settings-font-input"
+            list="beck-text-fonts"
+            style={{ 'font-family': 'var(--font-text)' }}
+            value={textFontDraft()}
+            onInput={(e) => setTextFontDraft(e.currentTarget.value)}
+            onChange={commitTextFont}
+            onBlur={commitTextFont}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.stopPropagation();
+                commitTextFont();
+              }
+            }}
+          />
+          <datalist id="beck-text-fonts">
+            <For each={TEXT_FONT_PRESETS}>{(f) => <option value={f} />}</For>
+          </datalist>
+        </div>
       </div>
 
       <div class="settings-row">

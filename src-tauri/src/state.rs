@@ -34,6 +34,8 @@ use tokio::sync::mpsc;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BootstrapState {
     pub theme: String,
+    pub interface_font: String,
+    pub text_font: String,
     pub hotkey: String,
     pub config_path: String,
     pub frontmost_app: Option<String>,
@@ -61,6 +63,8 @@ pub struct RootQueryResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsSnapshot {
     pub theme: String,
+    pub interface_font: String,
+    pub text_font: String,
     pub hotkey: String,
     pub shuangpin_scheme: String,
     pub retention_days: u32,
@@ -70,6 +74,8 @@ pub struct SettingsSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsPatch {
     pub theme: Option<String>,
+    pub interface_font: Option<String>,
+    pub text_font: Option<String>,
     pub hotkey: Option<String>,
     pub shuangpin_scheme: Option<String>,
     pub retention_days: Option<u32>,
@@ -152,6 +158,8 @@ pub struct SplitPreviewResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WakePayload {
     pub theme: String,
+    pub interface_font: String,
+    pub text_font: String,
     pub prebuffered: String,
     pub frontmost_app: Option<String>,
     pub has_selection: bool,
@@ -657,7 +665,14 @@ impl BeckDaemon {
             tap.set_panel_visible(true);
         }
 
-        let theme = self.workspace.read().config.general.theme.clone();
+        let (theme, interface_font, text_font) = {
+            let ws = self.workspace.read();
+            (
+                ws.config.general.theme.clone(),
+                ws.config.general.interface_font.clone(),
+                ws.config.general.text_font.clone(),
+            )
+        };
         let prebuffered = self
             .event_tap_state
             .read()
@@ -697,6 +712,8 @@ impl BeckDaemon {
             "beck:wake",
             WakePayload {
                 theme,
+                interface_font,
+                text_font,
                 prebuffered,
                 frontmost_app,
                 has_selection,
@@ -768,6 +785,8 @@ impl BeckDaemon {
         let ws = self.workspace.read();
         SettingsSnapshot {
             theme: ws.config.general.theme.clone(),
+            interface_font: ws.config.general.interface_font.clone(),
+            text_font: ws.config.general.text_font.clone(),
             hotkey: ws.config.general.hotkey.clone(),
             shuangpin_scheme: ws.config.general.shuangpin_scheme.clone(),
             retention_days: ws.config.clipboard.retention_days,
@@ -789,6 +808,18 @@ impl BeckDaemon {
                     ws.config.general.theme = theme;
                 }
             }
+            if let Some(font) = patch.interface_font {
+                let f = font.trim().to_string();
+                if !f.is_empty() {
+                    ws.config.general.interface_font = f;
+                }
+            }
+            if let Some(font) = patch.text_font {
+                let f = font.trim().to_string();
+                if !f.is_empty() {
+                    ws.config.general.text_font = f;
+                }
+            }
             if let Some(hotkey) = patch.hotkey {
                 let hk = hotkey.trim().to_string();
                 if !hk.is_empty() {
@@ -808,6 +839,8 @@ impl BeckDaemon {
             ws.config.save(&self.paths.config_file())?;
             SettingsSnapshot {
                 theme: ws.config.general.theme.clone(),
+                interface_font: ws.config.general.interface_font.clone(),
+                text_font: ws.config.general.text_font.clone(),
                 hotkey: ws.config.general.hotkey.clone(),
                 shuangpin_scheme: ws.config.general.shuangpin_scheme.clone(),
                 retention_days: ws.config.clipboard.retention_days,

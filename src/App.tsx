@@ -85,6 +85,8 @@ export default function App() {
   // Inline settings state
   const [settings, setSettings] = createSignal<SettingsSnapshot>({
     theme: 'system',
+    interface_font: 'Avenir Next',
+    text_font: 'SF Mono',
     hotkey: 'Option+Space',
     shuangpin_scheme: 'xiaohe',
     retention_days: 30,
@@ -121,13 +123,19 @@ export default function App() {
     void api.setPanelTheme(dark);
   };
 
+  const applyFonts = (interfaceFont: string, textFont: string) => {
+    const quote = (f: string) =>
+      f.startsWith('-') || f.includes(',') ? f : `"${f.replace(/"/g, '')}"`;
+    const uiStack = `${quote(interfaceFont || 'Avenir Next')}, "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif`;
+    const textStack = `${quote(textFont || 'SF Mono')}, "PingFang SC", ui-monospace, Menlo, monospace`;
+    document.documentElement.style.setProperty('--font-ui', uiStack);
+    document.documentElement.style.setProperty('--font-text', textStack);
+  };
+
   // Compute exact dynamic panel height anchored from top 22% (Section 5.2)
   const desiredHeight = createMemo(() => {
-    if (mode() === 'split' || mode() === 'canvas') {
+    if (mode() === 'split' || mode() === 'canvas' || mode() === 'settings') {
       return HEADER_H + MAX_STAGE_H + FOOTER_H;
-    }
-    if (mode() === 'settings') {
-      return HEADER_H + 300 + FOOTER_H;
     }
     const rows =
       rootItems().length > 0
@@ -375,6 +383,12 @@ export default function App() {
       if (patch.theme) {
         applyTheme(next.theme);
         showFeedback(`Appearance: ${next.theme}`);
+      } else if (patch.interface_font) {
+        applyFonts(next.interface_font, next.text_font);
+        showFeedback(`Interface font: ${next.interface_font}`);
+      } else if (patch.text_font) {
+        applyFonts(next.interface_font, next.text_font);
+        showFeedback(`Text font: ${next.text_font}`);
       } else if (patch.hotkey) {
         showFeedback(`Hotkey updated: ${next.hotkey}`);
       } else if (patch.shuangpin_scheme) {
@@ -618,6 +632,7 @@ export default function App() {
     const unWake = await onWake((payload) => {
       themePref = payload.theme;
       applyTheme(payload.theme);
+      applyFonts(payload.interface_font, payload.text_font);
       setFrontmostApp(payload.frontmost_app);
       setSelectionChars(payload.selection_chars);
       setAnimState('waking');
@@ -715,6 +730,7 @@ export default function App() {
       const boot = await api.getBootstrapState();
       themePref = boot.theme;
       applyTheme(boot.theme);
+      applyFonts(boot.interface_font, boot.text_font);
       setFrontmostApp(boot.frontmost_app);
       setSelectionChars(boot.selection_chars);
       await runRootQuery('');

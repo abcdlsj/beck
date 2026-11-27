@@ -51,6 +51,8 @@ impl Default for BeckConfig {
 pub struct GeneralConfig {
     pub hotkey: String,
     pub theme: String,
+    pub interface_font: String,
+    pub text_font: String,
     pub search_engine_url: String,
     pub default_ai_prompt: String,
     pub shuangpin_scheme: String,
@@ -61,6 +63,8 @@ impl Default for GeneralConfig {
         Self {
             hotkey: "Option+Space".to_string(),
             theme: "system".to_string(),
+            interface_font: "Avenir Next".to_string(),
+            text_font: "SF Mono".to_string(),
             search_engine_url: "https://www.google.com/search?q={{query}}".to_string(),
             default_ai_prompt: "explain".to_string(),
             shuangpin_scheme: "xiaohe".to_string(),

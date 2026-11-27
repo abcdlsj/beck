@@ -11,6 +11,8 @@ export type CatalogKind =
 
 export interface BootstrapState {
   theme: string;
+  interface_font: string;
+  text_font: string;
   hotkey: string;
   config_path: string;
   frontmost_app: string | null;
@@ -56,6 +58,8 @@ export interface RootQueryResponse {
 
 export interface SettingsSnapshot {
   theme: 'system' | 'dark' | 'light' | string;
+  interface_font: string;
+  text_font: string;
   hotkey: string;
   shuangpin_scheme: 'xiaohe' | 'microsoft' | 'none' | string;
   retention_days: number;
@@ -64,6 +68,8 @@ export interface SettingsSnapshot {
 
 export interface SettingsPatch {
   theme?: string;
+  interface_font?: string;
+  text_font?: string;
   hotkey?: string;
   shuangpin_scheme?: string;
   retention_days?: number;
@@ -133,6 +139,8 @@ export interface SecondaryAction {
 
 export interface WakePayload {
   theme: string;
+  interface_font: string;
+  text_font: string;
   prebuffered: string;
   frontmost_app: string | null;
   has_selection: boolean;

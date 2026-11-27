@@ -147,6 +147,8 @@ const DEFAULT_CONFIG_TOML: &str = r#"# beck configuration — plain text, local-
 [general]
 hotkey = "Option+Space"
 theme = "system" # "system" | "dark" | "light"
+interface_font = "Avenir Next"
+text_font = "SF Mono"
 search_engine_url = "https://www.google.com/search?q={{query}}"
 default_ai_prompt = "explain"
 shuangpin_scheme = "xiaohe" # "xiaohe" | "microsoft" | "none"

@@ -18,6 +18,8 @@ fn get_bootstrap_state(daemon: State<'_, Arc<BeckDaemon>>) -> BootstrapState {
     let ctx = daemon.context.read();
     BootstrapState {
         theme: ws.config.general.theme.clone(),
+        interface_font: ws.config.general.interface_font.clone(),
+        text_font: ws.config.general.text_font.clone(),
         hotkey: ws.config.general.hotkey.clone(),
         config_path: daemon.paths.config_file().to_string_lossy().to_string(),
         frontmost_app: ctx.frontmost_app_name.clone(),
