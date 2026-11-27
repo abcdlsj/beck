@@ -101,6 +101,9 @@ pub enum ExecuteResponse {
     },
     EnterSettings,
     EnterStats,
+    EnterUninstall {
+        app_id: Option<String>,
+    },
     EnterStreamCanvas {
         run_id: String,
         prompt_id: String,
@@ -110,6 +113,16 @@ pub enum ExecuteResponse {
         output_mode: PromptOutputMode,
         has_fallback: bool,
     },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UninstallAppRow {
+    pub id: String,
+    pub name: String,
+    pub subtitle: String,
+    pub bundle_id: Option<String>,
+    pub icon_path: Option<String>,
+    pub is_protected: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -799,6 +812,115 @@ impl BeckDaemon {
         });
     }
 
+    pub fn list_uninstallable_apps(&self, query: &str) -> Vec<UninstallAppRow> {
+        let q = query.trim().to_ascii_lowercase();
+        let apps = self.apps.read();
+        let mut rows: Vec<UninstallAppRow> = apps
+            .iter()
+            .filter(|a| {
+                q.is_empty()
+                    || a.name.to_ascii_lowercase().contains(&q)
+                    || a.localized_name
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains(&q)
+                    || a.bundle_id
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains(&q)
+            })
+            .map(|a| {
+                let is_protected = beck_platform::uninstall::protection_reason(a).is_some();
+                UninstallAppRow {
+                    id: a.id.clone(),
+                    name: a.localized_name.clone().unwrap_or_else(|| a.name.clone()),
+                    subtitle: a.bundle_id.clone().unwrap_or_else(|| {
+                        a.path.to_string_lossy().to_string()
+                    }),
+                    bundle_id: a.bundle_id.clone(),
+                    icon_path: a.icon_path.as_ref().map(|p| p.to_string_lossy().to_string()),
+                    is_protected,
+                }
+            })
+            .collect();
+        // Sort user-uninstallable apps first, protected macOS system apps at bottom
+        rows.sort_by(|a, b| {
+            a.is_protected
+                .cmp(&b.is_protected)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        rows
+    }
+
+    pub async fn inspect_uninstall_plan(
+        &self,
+        app_id: &str,
+    ) -> Result<Option<beck_platform::uninstall::UninstallPlan>> {
+        let clean_id = app_id.strip_prefix("app:").unwrap_or(app_id);
+        let app = self
+            .apps
+            .read()
+            .iter()
+            .find(|a| a.id == clean_id)
+            .cloned();
+        let Some(app) = app else {
+            return Ok(None);
+        };
+        let plan = tokio::task::spawn_blocking(move || {
+            beck_platform::uninstall::build_uninstall_plan(&app)
+        })
+        .await?;
+        Ok(Some(plan))
+    }
+
+    pub async fn execute_uninstall_app(
+        &self,
+        app_handle: &AppHandle,
+        app_id: &str,
+        selected_paths: Vec<String>,
+    ) -> Result<beck_platform::uninstall::UninstallResult> {
+        let clean_id = app_id.strip_prefix("app:").unwrap_or(app_id).to_string();
+        let app = self
+            .apps
+            .read()
+            .iter()
+            .find(|a| a.id == clean_id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Application not found: {clean_id}"))?;
+
+        if let Some(reason) = beck_platform::uninstall::protection_reason(&app) {
+            return Err(anyhow::anyhow!(reason));
+        }
+
+        let bid = app.bundle_id.clone();
+        let app_path_str = app.path.to_string_lossy().to_string();
+        let removing_bundle = selected_paths.iter().any(|p| p == &app_path_str);
+        let result = tokio::task::spawn_blocking(move || {
+            beck_platform::uninstall::execute_uninstall(bid.as_deref(), &selected_paths)
+        })
+        .await??;
+
+        let _ = self.db.record_usage_event(UsageEventInput {
+            event_type: "uninstall_app".into(),
+            category: "app".into(),
+            item_id: Some(format!("app:{}", app.id)),
+            item_title: Some(app.name.clone()),
+            matched_alias: None,
+            query_len: 0,
+            frontmost_app: self.context.read().frontmost_app_name.clone(),
+            elapsed_ms: 0,
+        });
+
+        if removing_bundle && !app.path.exists() {
+            self.apps.write().retain(|a| a.id != clean_id);
+            self.rebuild_catalog();
+            let _ = app_handle.emit("beck:catalog-updated", ());
+        }
+        Ok(result)
+    }
+
     pub fn get_usage_stats(&self, year: Option<i32>) -> Result<UsageStatsReport> {
         self.db.get_usage_stats(year)
     }
@@ -1089,6 +1211,7 @@ impl BeckDaemon {
             CatalogPayload::OpenSnippetsBrowser => ("open_snippets", "snippet"),
             CatalogPayload::OpenSettings => ("open_settings", "builtin"),
             CatalogPayload::OpenStats => ("open_stats", "builtin"),
+            CatalogPayload::OpenUninstall => ("open_uninstall", "builtin"),
             CatalogPayload::OpenConfigFile => ("open_config", "builtin"),
             CatalogPayload::TriggerGitSync => ("sync_git", "builtin"),
             CatalogPayload::TriggerS3Sync => ("sync_s3", "builtin"),
@@ -1145,6 +1268,7 @@ impl BeckDaemon {
             }),
             CatalogPayload::OpenSettings => Ok(ExecuteResponse::EnterSettings),
             CatalogPayload::OpenStats => Ok(ExecuteResponse::EnterStats),
+            CatalogPayload::OpenUninstall => Ok(ExecuteResponse::EnterUninstall { app_id: None }),
             CatalogPayload::OpenConfigFile => {
                 self.platform.launch_application(&self.paths.config_file())?;
                 self.hide_panel(app_handle);
@@ -1771,6 +1895,12 @@ impl BeckDaemon {
                                 title: "Open Directory in Terminal".into(),
                                 shortcut: None,
                                 danger: false,
+                            });
+                            actions.push(SecondaryAction {
+                                id: "uninstall_app".into(),
+                                title: "Uninstall Application…".into(),
+                                shortcut: Some("⌘⌫".into()),
+                                danger: true,
                             });
                         }
                         CatalogPayload::Prompt(_) | CatalogPayload::Script(_) | CatalogPayload::Snippet(_) => {

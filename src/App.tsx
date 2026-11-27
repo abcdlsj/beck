@@ -17,6 +17,8 @@ import type {
   SettingsSnapshot,
   SplitListItem,
   SplitPreviewResponse,
+  UninstallAppRow,
+  UninstallPlan,
   UsageStatsReport,
   ViewMode,
 } from './types/ipc';
@@ -28,6 +30,7 @@ import { ActionPopover } from './components/ActionPopover';
 import { FooterBar } from './components/FooterBar';
 import { SettingsView } from './components/SettingsView';
 import { StatsView } from './components/StatsView';
+import { UninstallView } from './components/UninstallView';
 
 const HEADER_H = 52;
 const FOOTER_H = 30;
@@ -100,6 +103,16 @@ export default function App() {
   const [statsYear, setStatsYear] = createSignal<number | null>(new Date().getFullYear());
   const [statsReport, setStatsReport] = createSignal<UsageStatsReport | null>(null);
 
+  // Uninstall Applications view state
+  const [uninstQuery, setUninstQuery] = createSignal('');
+  const [uninstApps, setUninstApps] = createSignal<UninstallAppRow[]>([]);
+  const [uninstIdx, setUninstIdx] = createSignal(0);
+  const [uninstPlan, setUninstPlan] = createSignal<UninstallPlan | null>(null);
+  const [uninstLoading, setUninstLoading] = createSignal(false);
+  const [uninstChecked, setUninstChecked] = createSignal<Record<string, boolean>>({});
+  const [uninstConfirmArmed, setUninstConfirmArmed] = createSignal(false);
+  const [uninstExecuting, setUninstExecuting] = createSignal(false);
+
   // ⌘K Secondary action popover
   const [popoverOpen, setPopoverOpen] = createSignal(false);
   const [popoverActions, setPopoverActions] = createSignal<SecondaryAction[]>([]);
@@ -140,7 +153,13 @@ export default function App() {
 
   // Compute exact dynamic panel height anchored from top 22% (Section 5.2)
   const desiredHeight = createMemo(() => {
-    if (mode() === 'split' || mode() === 'canvas' || mode() === 'settings' || mode() === 'stats') {
+    if (
+      mode() === 'split' ||
+      mode() === 'canvas' ||
+      mode() === 'settings' ||
+      mode() === 'stats' ||
+      mode() === 'uninstall'
+    ) {
       return HEADER_H + MAX_STAGE_H + FOOTER_H;
     }
     const rows =
@@ -252,6 +271,9 @@ export default function App() {
       case 'enter_stats':
         void openStatsView(new Date().getFullYear());
         break;
+      case 'enter_uninstall':
+        void openUninstallView(res.app_id);
+        break;
       case 'enter_stream_canvas':
         setSavedRootQuery(rootQuery());
         setCanvasRunId(res.run_id);
@@ -329,7 +351,14 @@ export default function App() {
   };
 
   const openActionPopover = async () => {
-    if (mode() === 'canvas' || mode() === 'slots' || mode() === 'settings' || mode() === 'stats') return;
+    if (
+      mode() === 'canvas' ||
+      mode() === 'slots' ||
+      mode() === 'settings' ||
+      mode() === 'stats' ||
+      mode() === 'uninstall'
+    )
+      return;
     let source = 'root';
     let itemId = '';
     if (mode() === 'split') {
@@ -359,6 +388,10 @@ export default function App() {
       itemId = rootItems()[curCalc ? rootIdx() - 1 : rootIdx()]?.id ?? '';
     }
     if (!itemId) return;
+    if (act.id === 'uninstall_app') {
+      void openUninstallView(itemId);
+      return;
+    }
     try {
       const msg = await api.executeSecondaryAction(source, itemId, act.id, extra);
       showFeedback(msg);
@@ -371,6 +404,91 @@ export default function App() {
       showFeedback(String(err), true);
     }
     queueMicrotask(() => headerInputEl?.focus());
+  };
+
+  let uninstPlanSeq = 0;
+  const loadUninstallPlan = async (appId: string) => {
+    const seq = ++uninstPlanSeq;
+    setUninstLoading(true);
+    setUninstConfirmArmed(false);
+    try {
+      const plan = await api.inspectUninstallPlan(appId);
+      if (seq !== uninstPlanSeq) return;
+      setUninstPlan(plan);
+      const checked: Record<string, boolean> = {};
+      if (plan) {
+        for (const it of plan.items) {
+          checked[it.path] = it.selected;
+        }
+      }
+      setUninstChecked(checked);
+    } catch (err) {
+      if (seq === uninstPlanSeq) showFeedback(String(err), true);
+    } finally {
+      if (seq === uninstPlanSeq) setUninstLoading(false);
+    }
+  };
+
+  const runUninstallSearch = async (q: string, focusAppId?: string | null) => {
+    try {
+      const rows = await api.listUninstallableApps(q);
+      setUninstApps(rows);
+      let idx = 0;
+      if (focusAppId) {
+        const clean = focusAppId.replace(/^app:/, '');
+        const found = rows.findIndex((r) => r.id === clean);
+        if (found >= 0) idx = found;
+      }
+      setUninstIdx(idx);
+      if (rows[idx]) {
+        void loadUninstallPlan(rows[idx].id);
+      } else {
+        setUninstPlan(null);
+      }
+    } catch (err) {
+      showFeedback(String(err), true);
+    }
+  };
+
+  const openUninstallView = async (focusAppId: string | null) => {
+    setSavedRootQuery(rootQuery());
+    setPopoverOpen(false);
+    setUninstQuery('');
+    setUninstConfirmArmed(false);
+    setMode('uninstall');
+    await runUninstallSearch('', focusAppId);
+    queueMicrotask(() => headerInputEl?.focus());
+  };
+
+  const handleUninstallConfirm = async () => {
+    const plan = uninstPlan();
+    if (!plan || plan.is_protected || uninstExecuting()) return;
+    const paths = plan.items.filter((i) => uninstChecked()[i.path]).map((i) => i.path);
+    if (paths.length === 0) return;
+
+    if (!uninstConfirmArmed()) {
+      setUninstConfirmArmed(true);
+      return;
+    }
+
+    setUninstExecuting(true);
+    try {
+      const res = await api.executeUninstallApp(plan.app_id, paths);
+      setUninstConfirmArmed(false);
+      if (res.errors.length > 0) {
+        showFeedback(
+          `Trashed ${res.trashed_count} (${res.freed_size_label}); ${res.errors.length} failed`,
+          true,
+        );
+      } else {
+        showFeedback(`Moved ${res.trashed_count} items to Trash (${res.freed_size_label})`);
+      }
+      await runUninstallSearch(uninstQuery());
+    } catch (err) {
+      showFeedback(String(err), true);
+    } finally {
+      setUninstExecuting(false);
+    }
   };
 
   const openStatsView = async (year: number | null) => {
@@ -561,9 +679,9 @@ export default function App() {
       return;
     }
 
-    // Preview / Canvas page scrolling: Ctrl+U / Ctrl+D or Option+↑ / Option+↓ (Section 6.4)
+    // Preview / Canvas / Uninstall page scrolling: Ctrl+U / Ctrl+D or Option+↑ / Option+↓
     const activeScroll =
-      mode() === 'split'
+      mode() === 'split' || mode() === 'uninstall'
         ? previewScrollEl
         : mode() === 'canvas'
           ? canvasScrollEl
@@ -607,6 +725,15 @@ export default function App() {
 
     if (mode() === 'root') {
       const count = totalRootCount();
+      if (e.metaKey && e.key === 'Backspace') {
+        const curCalc = calc();
+        const item = rootItems()[curCalc ? rootIdx() - 1 : rootIdx()];
+        if (item?.kind === 'app') {
+          e.preventDefault();
+          void openUninstallView(item.id);
+          return;
+        }
+      }
       if (isDown && count > 0) {
         e.preventDefault();
         setRootIdx((i) => (i + 1) % count);
@@ -628,6 +755,22 @@ export default function App() {
       } else if (e.key === 'Enter' && count > 0) {
         e.preventDefault();
         void executeSplitAt(splitIdx(), e.metaKey);
+      }
+    } else if (mode() === 'uninstall') {
+      const rows = uninstApps();
+      if (isDown && rows.length > 0) {
+        e.preventDefault();
+        const next = (uninstIdx() + 1) % rows.length;
+        setUninstIdx(next);
+        void loadUninstallPlan(rows[next].id);
+      } else if (isUp && rows.length > 0) {
+        e.preventDefault();
+        const next = (uninstIdx() - 1 + rows.length) % rows.length;
+        setUninstIdx(next);
+        void loadUninstallPlan(rows[next].id);
+      } else if (e.key === 'Enter' && e.metaKey) {
+        e.preventDefault();
+        void handleUninstallConfirm();
       }
     }
   };
@@ -823,6 +966,14 @@ export default function App() {
         danger: false,
       };
     }
+    if (m === 'uninstall') {
+      return {
+        summary: `${uninstApps().length} apps · Trash is reversible`,
+        primary: 'Select',
+        secondary: uninstConfirmArmed() ? 'Confirm Trash' : 'Move to Trash',
+        danger: true,
+      };
+    }
     if (m === 'slots') {
       return {
         summary: `Tab to cycle · ⌫ to cancel`,
@@ -866,11 +1017,20 @@ export default function App() {
     >
       <HeaderBar
         mode={mode()}
-        query={mode() === 'split' ? splitQuery() : rootQuery()}
+        query={
+          mode() === 'split'
+            ? splitQuery()
+            : mode() === 'uninstall'
+              ? uninstQuery()
+              : rootQuery()
+        }
         onQueryChange={(val) => {
           if (mode() === 'split') {
             setSplitQuery(val);
             void runSplitQuery(splitSource(), val);
+          } else if (mode() === 'uninstall') {
+            setUninstQuery(val);
+            void runUninstallSearch(val);
           } else {
             setRootQuery(val);
             void runRootQuery(val);
@@ -952,6 +1112,31 @@ export default function App() {
             selectedYear={statsYear()}
             onYearChange={(yr) => void openStatsView(yr)}
             onExportJson={() => void handleExportStats()}
+          />
+        </Show>
+
+        <Show when={mode() === 'uninstall'}>
+          <UninstallView
+            apps={uninstApps()}
+            selectedIndex={uninstIdx()}
+            plan={uninstPlan()}
+            loadingPlan={uninstLoading()}
+            checkedPaths={uninstChecked()}
+            confirmArmed={uninstConfirmArmed()}
+            executing={uninstExecuting()}
+            onSelectApp={(idx) => {
+              setUninstIdx(idx);
+              const row = uninstApps()[idx];
+              if (row) void loadUninstallPlan(row.id);
+            }}
+            onTogglePath={(path) => {
+              setUninstConfirmArmed(false);
+              setUninstChecked((prev) => ({ ...prev, [path]: !prev[path] }));
+            }}
+            onRequestUninstall={() => void handleUninstallConfirm()}
+            previewScrollRef={(el) => {
+              previewScrollEl = el;
+            }}
           />
         </Show>
 

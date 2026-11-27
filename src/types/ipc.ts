@@ -120,12 +120,52 @@ export interface UsageStatsReport {
   estimated_time_saved_secs: number;
 }
 
+export interface UninstallAppRow {
+  id: string;
+  name: string;
+  subtitle: string;
+  bundle_id: string | null;
+  icon_path: string | null;
+  is_protected: boolean;
+}
+
+export interface UninstallFileItem {
+  path: string;
+  display_path: string;
+  category: string;
+  byte_size: number;
+  size_label: string;
+  selected: boolean;
+}
+
+export interface UninstallPlan {
+  app_id: string;
+  app_name: string;
+  bundle_id: string | null;
+  app_path: string;
+  icon_path: string | null;
+  is_running: boolean;
+  is_protected: boolean;
+  protected_reason: string | null;
+  items: UninstallFileItem[];
+  total_bytes: number;
+  total_size_label: string;
+}
+
+export interface UninstallResult {
+  trashed_count: number;
+  freed_bytes: number;
+  freed_size_label: string;
+  errors: string[];
+}
+
 export type ExecuteResponse =
   | { kind: 'done'; hide_panel: boolean; feedback: string | null }
   | { kind: 'enter_split_inspector'; source: string; title: string }
   | { kind: 'enter_inline_slots'; item_id: string; title: string; slots: string[] }
   | { kind: 'enter_settings' }
   | { kind: 'enter_stats' }
+  | { kind: 'enter_uninstall'; app_id: string | null }
   | {
       kind: 'enter_stream_canvas';
       run_id: string;
@@ -207,4 +247,4 @@ export type StreamEvent =
   | { type: 'error'; run_id: string; message: string; status_code: number | null; exit_code: number | null }
   | { type: 'cancelled'; run_id: string };
 
-export type ViewMode = 'root' | 'split' | 'canvas' | 'slots' | 'settings' | 'stats';
+export type ViewMode = 'root' | 'split' | 'canvas' | 'slots' | 'settings' | 'stats' | 'uninstall';

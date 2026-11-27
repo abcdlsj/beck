@@ -8,6 +8,7 @@ pub mod keychain;
 pub mod panel;
 pub mod process;
 pub mod selection;
+pub mod uninstall;
 pub mod window_mgr;
 
 use anyhow::Result;

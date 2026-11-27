@@ -99,6 +99,20 @@ export function HeaderBar(props: HeaderBarProps) {
         </Show>
       </Show>
 
+      <Show when={props.mode === 'uninstall'}>
+        <span class="header-capsule">Uninstall</span>
+        <input
+          ref={props.inputRef}
+          class="header-input"
+          type="text"
+          spellcheck={false}
+          autocomplete="off"
+          placeholder="Filter applications to uninstall…"
+          value={props.query}
+          onInput={(e) => props.onQueryChange(e.currentTarget.value)}
+        />
+      </Show>
+
       <Show when={props.mode === 'settings'}>
         <span class="header-capsule">Settings (Beck)</span>
         <span class="header-capsule-muted" style={{ 'font-size': '12.5px' }}>

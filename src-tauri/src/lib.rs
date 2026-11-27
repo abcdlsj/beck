@@ -7,7 +7,7 @@ use beck_core::platform_api::PlatformApi;
 use beck_core::template::render_template;
 use state::{
     BeckDaemon, BootstrapState, ExecuteResponse, RootQueryResponse, SettingsPatch,
-    SettingsSnapshot, SplitListItem, SplitPreviewResponse,
+    SettingsSnapshot, SplitListItem, SplitPreviewResponse, UninstallAppRow,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -643,6 +643,38 @@ fn export_usage_stats(
     daemon.export_usage_stats(year).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn list_uninstallable_apps(
+    daemon: State<'_, Arc<BeckDaemon>>,
+    query: String,
+) -> Vec<UninstallAppRow> {
+    daemon.list_uninstallable_apps(&query)
+}
+
+#[tauri::command]
+async fn inspect_uninstall_plan(
+    daemon: State<'_, Arc<BeckDaemon>>,
+    app_id: String,
+) -> Result<Option<beck_platform::uninstall::UninstallPlan>, String> {
+    daemon
+        .inspect_uninstall_plan(&app_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn execute_uninstall_app(
+    app: AppHandle,
+    daemon: State<'_, Arc<BeckDaemon>>,
+    app_id: String,
+    selected_paths: Vec<String>,
+) -> Result<beck_platform::uninstall::UninstallResult, String> {
+    daemon
+        .execute_uninstall_app(&app, &app_id, selected_paths)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -732,6 +764,9 @@ pub fn run() {
             update_settings,
             get_usage_stats,
             export_usage_stats,
+            list_uninstallable_apps,
+            inspect_uninstall_plan,
+            execute_uninstall_app,
         ])
         .on_window_event(move |window, event| {
             if let tauri::WindowEvent::Focused(false) = event {

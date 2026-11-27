@@ -71,6 +71,7 @@ pub enum CatalogPayload {
     OpenSnippetsBrowser,
     OpenSettings,
     OpenStats,
+    OpenUninstall,
     OpenConfigFile,
     TriggerGitSync,
     TriggerS3Sync,
@@ -173,6 +174,15 @@ impl CatalogEntry {
                 "Local usage analytics, streaks, top apps & JSON export",
                 Some("stats"),
                 CatalogPayload::OpenStats,
+                scheme,
+            ),
+            Self::make_builtin(
+                "builtin:uninstall",
+                CatalogKind::Builtin,
+                "Uninstall Applications",
+                "Scan app bundles & ~/Library leftovers and move safely to Trash",
+                Some("uninstall"),
+                CatalogPayload::OpenUninstall,
                 scheme,
             ),
             Self::make_builtin(

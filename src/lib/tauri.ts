@@ -11,6 +11,9 @@ import type {
   SplitListItem,
   SplitPreviewResponse,
   StreamEvent,
+  UninstallAppRow,
+  UninstallPlan,
+  UninstallResult,
   UsageStatsReport,
   WakePayload,
 } from '../types/ipc';
@@ -92,6 +95,12 @@ export const api = {
   updateSettings: (patch: SettingsPatch) => invoke<SettingsSnapshot>('update_settings', { patch }),
   getUsageStats: (year: number | null) => invoke<UsageStatsReport>('get_usage_stats', { year }),
   exportUsageStats: (year: number | null) => invoke<string>('export_usage_stats', { year }),
+  listUninstallableApps: (query: string) =>
+    invoke<UninstallAppRow[]>('list_uninstallable_apps', { query }),
+  inspectUninstallPlan: (appId: string) =>
+    invoke<UninstallPlan | null>('inspect_uninstall_plan', { appId }),
+  executeUninstallApp: (appId: string, selectedPaths: string[]) =>
+    invoke<UninstallResult>('execute_uninstall_app', { appId, selectedPaths }),
 };
 
 export function onWake(cb: (payload: WakePayload) => void): Promise<UnlistenFn> {

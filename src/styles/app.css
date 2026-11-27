@@ -1132,3 +1132,212 @@
   background: var(--text-primary);
   opacity: 1;
 }
+
+/* Raycast-style Application Uninstaller */
+.split-item.is-protected {
+  opacity: 0.65;
+}
+
+.uninst-mini-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  object-fit: contain;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.uninst-lock-tag {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--surface-slot);
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.uninst-loading {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  color: var(--text-tertiary);
+}
+
+.uninst-header {
+  padding: 12px 14px;
+  border-bottom: 0.5px solid var(--divider);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.uninst-hero-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  object-fit: contain;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.uninst-hero-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.uninst-hero-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.uninst-hero-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.uninst-hero-sub {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.uninst-pill {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.uninst-pill.warn {
+  background: rgba(245, 166, 35, 0.18);
+  color: var(--warn);
+}
+
+.uninst-pill.muted {
+  background: var(--surface-slot);
+  color: var(--text-tertiary);
+}
+
+.uninst-files {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.uninst-protected-note {
+  padding: 14px 6px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.uninst-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.uninst-file-row:hover {
+  background: var(--surface-slot);
+}
+
+.uninst-checkbox {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.uninst-file-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.uninst-file-path {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-list-title);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.uninst-file-cat {
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+
+.uninst-file-size {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.uninst-action-bar {
+  padding: 8px 14px;
+  border-top: 0.5px solid var(--divider);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.uninst-action-note {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.uninst-trash-btn {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 5px;
+  border: 0.5px solid var(--danger);
+  background: rgba(255, 107, 107, 0.14);
+  color: var(--danger);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.uninst-trash-btn.armed {
+  background: var(--danger);
+  color: #FFFFFF;
+}
+
+.uninst-trash-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

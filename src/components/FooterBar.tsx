@@ -46,7 +46,7 @@ export function FooterBar(props: FooterBarProps) {
             </span>
           )}
         </Show>
-        <Show when={props.mode !== 'canvas' && props.mode !== 'slots' && props.mode !== 'settings' && props.mode !== 'stats'}>
+        <Show when={props.mode !== 'canvas' && props.mode !== 'slots' && props.mode !== 'settings' && props.mode !== 'stats' && props.mode !== 'uninstall'}>
           <span class="footer-hint">
             <span>Actions</span>
             <span class="keycap">⌘K</span>
