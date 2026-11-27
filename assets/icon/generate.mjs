@@ -36,16 +36,18 @@ const GLYPH_FLAT = "#FAF9F6";
 const OPTICAL_X = 8;
 const OPTICAL_Y = 34;
 
-// Slender calligraphic stroke widths at 1024 canvas (delicate entry -> poised nadir -> lifted tip)
-const STROKE_BASE = 22;
-const STROKE_SWELL = 16;
-const STROKE_TIP_BIAS = 4;
-const DOT_RADIUS = 33;
+// Sculpted calligraphic stroke widths at 1024 canvas (poised entry -> fuller nadir -> clean lifted tip)
+const STROKE_BASE = 46;
+const STROKE_SWELL = 24;
+const STROKE_TIP_BIAS = 6;
+const DOT_RADIUS = 42;
+const DOT_PUSH = 14; // breathing room along the upward flick tangent for the thicker stroke
 
-// Small-size optical thickening so the slender line stays razor-crisp on 32 px and 16 px grids
-const FLAT_SCALE_W = 1.5;
-const SMALL_SCALE_W = 1.92;
-const SMALL_DOT_PUSH = 18; // extra tangent gap at 16 px so the dot never kisses the flick tip
+// Small-size optical tuning so the arc and fingertip dot stay crisp on 32 px and 16 px grids
+const FLAT_SCALE_W = 1.14;
+const FLAT_DOT_PUSH = 20;
+const SMALL_SCALE_W = 1.26;
+const SMALL_DOT_PUSH = 28; // extra tangent air gap at 16 px so the dot never kisses the flick tip
 // ---------------------------------------------------------------------------
 
 const iconDir = dirname(fileURLToPath(import.meta.url));
@@ -132,11 +134,11 @@ function taperedStrokePath(segments, widthFn, stepsPerSeg = 72) {
   return `M${ring.map(([x, y]) => `${fmt(x)} ${fmt(y)}`).join("L")}Z`;
 }
 
-function buildBeckon({ scaleW = 1, dotPush = 0 } = {}) {
+function buildBeckon({ scaleW = 1, dotPush = DOT_PUSH } = {}) {
   const shift = ([x, y]) => [x + OPTICAL_X, y + OPTICAL_Y];
   const segs = [
     [shift([254, 468]), shift([312, 530]), shift([366, 622]), shift([436, 632])],
-    [shift([436, 632]), shift([514, 644]), shift([596, 522]), shift([668, 392])],
+    [shift([436, 632]), shift([514, 644]), shift([596, 522]), shift([664, 398])],
   ];
   const arc = taperedStrokePath(
     segs,
@@ -144,7 +146,7 @@ function buildBeckon({ scaleW = 1, dotPush = 0 } = {}) {
   );
 
   // Align fingertip dot along the upward flick tangent
-  const tip = shift([668, 392]);
+  const tip = shift([664, 398]);
   const baseDot = shift([718, 304]);
   const vx = baseDot[0] - tip[0];
   const vy = baseDot[1] - tip[1];
@@ -159,8 +161,8 @@ function buildBeckon({ scaleW = 1, dotPush = 0 } = {}) {
 }
 
 const SQ = squircle(720, 2);
-const large = buildBeckon({ scaleW: 1 });
-const flat = buildBeckon({ scaleW: FLAT_SCALE_W });
+const large = buildBeckon({ scaleW: 1, dotPush: DOT_PUSH });
+const flat = buildBeckon({ scaleW: FLAT_SCALE_W, dotPush: FLAT_DOT_PUSH });
 const small = buildBeckon({ scaleW: SMALL_SCALE_W, dotPush: SMALL_DOT_PUSH });
 
 const metalSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
