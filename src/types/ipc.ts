@@ -137,6 +137,7 @@ export interface WakePayload {
   frontmost_app: string | null;
   has_selection: boolean;
   selection_chars: number;
+  preserve_state: boolean;
 }
 
 export interface FooterFeedbackEvent {

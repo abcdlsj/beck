@@ -3,6 +3,7 @@
 pub mod apps;
 pub mod clipboard;
 pub mod event_tap;
+pub mod hotkey;
 pub mod keychain;
 pub mod panel;
 pub mod process;

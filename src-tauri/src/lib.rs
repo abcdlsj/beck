@@ -524,7 +524,8 @@ fn cancel_active_stream(daemon: State<'_, Arc<BeckDaemon>>) -> bool {
 }
 
 #[tauri::command]
-fn panel_resize(app: AppHandle, height: f64) {
+fn panel_resize(app: AppHandle, daemon: State<'_, Arc<BeckDaemon>>, height: f64) {
+    daemon.record_panel_height(height);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(win) = handle.get_webview_window("main")

@@ -620,9 +620,31 @@ export default function App() {
       applyTheme(payload.theme);
       setFrontmostApp(payload.frontmost_app);
       setSelectionChars(payload.selection_chars);
+      setAnimState('waking');
+
+      // Preserve the exact active window/view when beck was dismissed by clicking another app
+      if (payload.preserve_state) {
+        void api.panelResize(desiredHeight());
+        void api.panelReadyFlush().then((extra) => {
+          const typed = `${payload.prebuffered}${extra}`;
+          if (typed && mode() === 'root') {
+            const next = rootQuery() + typed;
+            setRootQuery(next);
+            void runRootQuery(next);
+          }
+          const focusCurrent = () => {
+            if (!popoverOpen() && mode() !== 'slots' && mode() !== 'settings') {
+              headerInputEl?.focus();
+            }
+          };
+          queueMicrotask(focusCurrent);
+          requestAnimationFrame(focusCurrent);
+        });
+        return;
+      }
+
       setPopoverOpen(false);
       setMode('root');
-      setAnimState('waking');
 
       // Combine wake prebuffer + any characters buffered in the few ms before WebView ready
       void api.panelReadyFlush().then((extra) => {

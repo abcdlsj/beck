@@ -186,6 +186,7 @@ impl WakePreBuffer {
 /// Shared runtime state between the CGEventTap thread and the Tauri app daemon.
 pub struct EventTapState {
     pub hotkey: RwLock<HotkeySpec>,
+    pub carbon_handles_hotkey: AtomicBool,
     pub panel_visible: AtomicBool,
     pub prebuffer: Mutex<WakePreBuffer>,
     pub abbrev_buf: Mutex<SlidingAbbrevBuffer>,
@@ -195,6 +196,14 @@ pub struct EventTapState {
 }
 
 impl EventTapState {
+    pub fn set_carbon_handles_hotkey(&self, enabled: bool) {
+        self.carbon_handles_hotkey.store(enabled, Ordering::SeqCst);
+    }
+
+    pub fn arm_wake_prebuffer(&self) {
+        self.prebuffer.lock().arm(Duration::from_millis(120));
+    }
+
     pub fn set_panel_visible(&self, visible: bool) {
         self.panel_visible.store(visible, Ordering::SeqCst);
         if !visible {
@@ -228,6 +237,7 @@ impl GlobalEventTap {
     ) -> Self {
         let state = Arc::new(EventTapState {
             hotkey: RwLock::new(HotkeySpec::parse(hotkey_spec)),
+            carbon_handles_hotkey: AtomicBool::new(false),
             panel_visible: AtomicBool::new(false),
             prebuffer: Mutex::new(WakePreBuffer::default()),
             abbrev_buf: Mutex::new(SlidingAbbrevBuffer::default()),
@@ -369,23 +379,24 @@ mod mac {
         let has_ctrl = (flags & K_CG_EVENT_FLAG_MASK_CONTROL) != 0;
         let has_shift = (flags & K_CG_EVENT_FLAG_MASK_SHIFT) != 0;
 
-        // 1. Check global toggle hotkey
-        let hk = *ctx.state.hotkey.read();
-        if keycode == hk.keycode
-            && has_cmd == hk.command
-            && has_opt == hk.option
-            && has_ctrl == hk.control
-            && has_shift == hk.shift
-        {
-            let was_visible = ctx.state.panel_visible.load(Ordering::SeqCst);
-            if !was_visible {
-                // Arm ring pre-buffer for 120ms so keystrokes during panel show never leak or drop
-                ctx.state.prebuffer.lock().arm(Duration::from_millis(120));
+        // 1. Check global toggle hotkey (only when Carbon RegisterEventHotKey is not active)
+        if !ctx.state.carbon_handles_hotkey.load(Ordering::Relaxed) {
+            let hk = *ctx.state.hotkey.read();
+            if keycode == hk.keycode
+                && has_cmd == hk.command
+                && has_opt == hk.option
+                && has_ctrl == hk.control
+                && has_shift == hk.shift
+            {
+                let was_visible = ctx.state.panel_visible.load(Ordering::SeqCst);
+                if !was_visible {
+                    ctx.state.prebuffer.lock().arm(Duration::from_millis(120));
+                }
+                ctx.state.abbrev_buf.lock().clear();
+                let cb = Arc::clone(&ctx.state.on_toggle_hotkey);
+                std::thread::spawn(move || cb());
+                return ptr::null_mut(); // consume hotkey
             }
-            ctx.state.abbrev_buf.lock().clear();
-            let cb = Arc::clone(&ctx.state.on_toggle_hotkey);
-            std::thread::spawn(move || cb());
-            return ptr::null_mut(); // consume hotkey
         }
 
         // Extract typed Unicode character

@@ -156,6 +156,7 @@ pub struct WakePayload {
     pub frontmost_app: Option<String>,
     pub has_selection: bool,
     pub selection_chars: usize,
+    pub preserve_state: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,6 +184,9 @@ pub struct BeckDaemon {
     pub event_tap_state: RwLock<Option<Arc<EventTapState>>>,
     pub git_debouncer: RwLock<Option<GitSyncDebouncer>>,
     last_shown_at: Mutex<std::time::Instant>,
+    dismissed_by_blur: std::sync::atomic::AtomicBool,
+    last_panel_height: std::sync::atomic::AtomicU64,
+    app_handle: RwLock<Option<AppHandle>>,
     _config_watcher: Mutex<Option<ConfigWatcher>>,
     _app_watcher: Mutex<Option<AppDirectoryWatcher>>,
     _clipboard_monitor: Mutex<Option<ClipboardMonitor>>,
@@ -243,6 +247,11 @@ impl BeckDaemon {
             last_shown_at: Mutex::new(
                 std::time::Instant::now() - std::time::Duration::from_secs(10),
             ),
+            dismissed_by_blur: std::sync::atomic::AtomicBool::new(false),
+            last_panel_height: std::sync::atomic::AtomicU64::new(
+                beck_platform::panel::PANEL_MAX_HEIGHT.to_bits(),
+            ),
+            app_handle: RwLock::new(None),
             _config_watcher: Mutex::new(None),
             _app_watcher: Mutex::new(None),
             _clipboard_monitor: Mutex::new(None),
@@ -253,8 +262,9 @@ impl BeckDaemon {
         Ok(daemon)
     }
 
-    /// Starts background watchers, clipboard monitor, app discovery, Git debouncer, and CGEventTap.
+    /// Starts background watchers, clipboard monitor, app discovery, Git debouncer, Carbon hotkey, and CGEventTap.
     pub fn start_background_services(self: &Arc<Self>, app_handle: AppHandle) {
+        *self.app_handle.write() = Some(app_handle.clone());
         // 1. Two-phase Spotlight + directory application discovery:
         //    Phase 1 (~20ms): index all apps immediately and notify UI.
         //    Phase 2 (~150ms): rasterize crisp 64x64 Retina PNG icons and notify UI again.
@@ -426,10 +436,58 @@ impl BeckDaemon {
             );
             *self.event_tap_state.write() = Some(Arc::clone(tap.state()));
             *self._event_tap.lock() = Some(tap);
+
+            // 7. Primary macOS Carbon RegisterEventHotKey (works without Accessibility permission)
+            self.register_carbon_hotkey(&app_handle, &hotkey);
         }
     }
 
-    pub fn reload_workspace_config(&self) -> Result<()> {
+    pub fn register_carbon_hotkey(self: &Arc<Self>, app_handle: &AppHandle, hotkey_spec: &str) {
+        let d = Arc::clone(self);
+        let handle = app_handle.clone();
+        let handle_cb = app_handle.clone();
+        let spec = hotkey_spec.to_string();
+        let _ = app_handle.run_on_main_thread(move || {
+            let d_press = Arc::clone(&d);
+            let on_press: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                if let Some(ref tap) = *d_press.event_tap_state.read()
+                    && !tap.panel_visible.load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    tap.arm_wake_prebuffer();
+                }
+                d_press.toggle_panel(&handle_cb);
+            });
+            match beck_platform::hotkey::register_global_hotkey_on_main_thread(&spec, Some(on_press))
+            {
+                Ok(()) => {
+                    if let Some(ref tap) = *d.event_tap_state.read() {
+                        tap.set_carbon_handles_hotkey(true);
+                    }
+                    tracing::info!("Registered macOS Carbon global hotkey: {spec}");
+                }
+                Err(err) => {
+                    if let Some(ref tap) = *d.event_tap_state.read() {
+                        tap.set_carbon_handles_hotkey(false);
+                    }
+                    tracing::warn!("Carbon global hotkey registration failed for '{spec}': {err}");
+                    let _ = handle.emit(
+                        "beck:feedback",
+                        FooterFeedbackEvent {
+                            message: format!("Hotkey '{spec}' conflict (check macOS Spotlight shortcut)"),
+                            is_error: true,
+                        },
+                    );
+                }
+            }
+        });
+    }
+
+    pub fn record_panel_height(&self, height: f64) {
+        self.last_panel_height
+            .store(height.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn reload_workspace_config(self: &Arc<Self>) -> Result<()> {
         let loaded = LoadedWorkspaceConfig::load(&self.paths)?;
         let hotkey = loaded.config.general.hotkey.clone();
         let blacklist: HashSet<String> = loaded
@@ -446,6 +504,9 @@ impl BeckDaemon {
         if let Some(ref tap_state) = *self.event_tap_state.read() {
             tap_state.update_hotkey(&hotkey);
             tap_state.update_snippet_keywords(self.collect_snippet_keywords());
+        }
+        if let Some(handle) = self.app_handle.read().clone() {
+            self.register_carbon_hotkey(&handle, &hotkey);
         }
         Ok(())
     }
@@ -589,6 +650,9 @@ impl BeckDaemon {
         *self.context.write() = ctx;
 
         *self.last_shown_at.lock() = std::time::Instant::now();
+        let preserve_state = self
+            .dismissed_by_blur
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
         if let Some(ref tap) = *self.event_tap_state.read() {
             tap.set_panel_visible(true);
         }
@@ -601,6 +665,15 @@ impl BeckDaemon {
             .map(|s| s.flush_prebuffer())
             .unwrap_or_default();
 
+        let target_height = if preserve_state {
+            f64::from_bits(
+                self.last_panel_height
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            )
+        } else {
+            beck_platform::panel::PANEL_MAX_HEIGHT
+        };
+
         let handle_ui = app_handle.clone();
         let _ = app_handle.run_on_main_thread(move || {
             if let Some(win) = handle_ui.get_webview_window("main") {
@@ -608,7 +681,7 @@ impl BeckDaemon {
                     unsafe {
                         beck_platform::panel::reposition_panel_top_22_percent(
                             ns_win,
-                            beck_platform::panel::PANEL_MAX_HEIGHT,
+                            target_height,
                         );
                         beck_platform::panel::show_panel_non_activating(ns_win);
                     }
@@ -628,6 +701,7 @@ impl BeckDaemon {
                 frontmost_app,
                 has_selection,
                 selection_chars,
+                preserve_state,
             },
         );
 
@@ -636,6 +710,8 @@ impl BeckDaemon {
     }
 
     pub fn hide_panel(&self, app_handle: &AppHandle) {
+        self.dismissed_by_blur
+            .store(false, std::sync::atomic::Ordering::SeqCst);
         self.runner.cancel_active();
         if let Some(ref tap) = *self.event_tap_state.read() {
             tap.set_panel_visible(false);
@@ -654,7 +730,8 @@ impl BeckDaemon {
         });
     }
 
-    /// Auto-hides beck when the user clicks into another application without stealing focus back.
+    /// Auto-hides beck when the user clicks into another application without stealing focus back
+    /// and preserves the current view/window state for the next wake.
     pub fn hide_panel_on_blur(&self, app_handle: &AppHandle) {
         if self.last_shown_at.lock().elapsed() < std::time::Duration::from_millis(250) {
             return;
@@ -668,7 +745,8 @@ impl BeckDaemon {
         if !was_visible {
             return;
         }
-        self.runner.cancel_active();
+        self.dismissed_by_blur
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         if let Some(ref tap) = *self.event_tap_state.read() {
             tap.set_panel_visible(false);
         }
@@ -697,7 +775,10 @@ impl BeckDaemon {
         }
     }
 
-    pub fn update_settings(&self, patch: SettingsPatch) -> Result<SettingsSnapshot> {
+    pub fn update_settings(
+        self: &Arc<Self>,
+        patch: SettingsPatch,
+    ) -> Result<SettingsSnapshot> {
         let mut rebuild_needed = false;
         let mut new_hotkey: Option<String> = None;
 
@@ -734,10 +815,13 @@ impl BeckDaemon {
             }
         };
 
-        if let Some(hk) = new_hotkey
-            && let Some(ref tap) = *self.event_tap_state.read()
-        {
-            tap.update_hotkey(&hk);
+        if let Some(hk) = new_hotkey {
+            if let Some(ref tap) = *self.event_tap_state.read() {
+                tap.update_hotkey(&hk);
+            }
+            if let Some(handle) = self.app_handle.read().clone() {
+                self.register_carbon_hotkey(&handle, &hk);
+            }
         }
         if rebuild_needed {
             self.rebuild_catalog();
@@ -1103,7 +1187,7 @@ impl BeckDaemon {
 
         let ctx = self.context.read().clone();
         let (input_text, source_desc) = if let Some(ref f) = followup_body {
-            (f.clone(), "追问".to_string())
+            (f.clone(), "Follow-up".to_string())
         } else {
             match prompt.input {
                 PromptInputSource::Selection => {
@@ -1113,24 +1197,24 @@ impl BeckDaemon {
                         .or_else(|| beck_platform::selection::capture_selected_text(true))
                         .unwrap_or_default();
                     let n = sel.chars().count();
-                    (sel, format!("选区 {n} 字"))
+                    (sel, format!("Selection {n} chars"))
                 }
                 PromptInputSource::Args => {
                     let txt = arg_override.unwrap_or_default();
                     let n = txt.chars().count();
-                    (txt, format!("输入 {n} 字"))
+                    (txt, format!("Input {n} chars"))
                 }
                 PromptInputSource::SelectionOrClipboard => {
                     if let Some(sel) = ctx.selected_text.clone().filter(|s| !s.is_empty()) {
                         let n = sel.chars().count();
-                        (sel, format!("选区 {n} 字"))
+                        (sel, format!("Selection {n} chars"))
                     } else if let Some(cb) = ctx.clipboard_text.clone().filter(|s| !s.is_empty()) {
                         let n = cb.chars().count();
-                        (cb, format!("剪贴板 {n} 字"))
+                        (cb, format!("Clipboard {n} chars"))
                     } else {
                         let txt = arg_override.unwrap_or_default();
                         let n = txt.chars().count();
-                        (txt, format!("输入 {n} 字"))
+                        (txt, format!("Input {n} chars"))
                     }
                 }
             }

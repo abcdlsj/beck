@@ -159,8 +159,8 @@ impl CatalogEntry {
             Self::make_builtin(
                 "builtin:settings",
                 CatalogKind::Builtin,
-                "Settings & Config 设置",
-                "Appearance (日间/夜间), hotkey, shuangpin & config",
+                "Settings (Beck)",
+                "Appearance, global hotkey, shuangpin & config",
                 Some("cfg"),
                 CatalogPayload::OpenSettings,
                 scheme,

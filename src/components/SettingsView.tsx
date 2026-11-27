@@ -9,15 +9,15 @@ interface SettingsViewProps {
 }
 
 const THEME_OPTIONS = [
-  { value: 'system', label: '跟随系统 · System' },
-  { value: 'dark', label: '夜间 · Dark' },
-  { value: 'light', label: '日间 · Light' },
+  { value: 'system', label: 'System' },
+  { value: 'dark', label: 'Dark' },
+  { value: 'light', label: 'Light' },
 ] as const;
 
 const SHUANGPIN_OPTIONS = [
-  { value: 'xiaohe', label: '小鹤双拼' },
-  { value: 'microsoft', label: '微软双拼' },
-  { value: 'none', label: '关闭' },
+  { value: 'xiaohe', label: 'Xiaohe' },
+  { value: 'microsoft', label: 'Microsoft' },
+  { value: 'none', label: 'Off' },
 ] as const;
 
 const RETENTION_OPTIONS = [7, 30, 90, 365] as const;
@@ -108,7 +108,6 @@ export function SettingsView(props: SettingsViewProps) {
       return;
     }
 
-    // Ignore bare modifier presses until an actual key is pressed
     if (['Meta', 'Alt', 'Control', 'Shift'].includes(e.key)) {
       return;
     }
@@ -132,8 +131,8 @@ export function SettingsView(props: SettingsViewProps) {
     <div class="settings-stage scroll-area">
       <div class="settings-row">
         <div class="settings-meta">
-          <div class="settings-label">外观模式 · Appearance</div>
-          <div class="settings-desc">实时切换日间 / 夜间 / 跟随 macOS 系统外观</div>
+          <div class="settings-label">Appearance</div>
+          <div class="settings-desc">Switch between System, Dark HUD, and Crisp Light</div>
         </div>
         <div class="segmented-group">
           <For each={THEME_OPTIONS}>
@@ -153,8 +152,8 @@ export function SettingsView(props: SettingsViewProps) {
 
       <div class="settings-row">
         <div class="settings-meta">
-          <div class="settings-label">全局唤醒快捷键 · Hotkey</div>
-          <div class="settings-desc">点击右侧按键框后按下组合键（需至少含 ⌘ / ⌥ / ⌃）</div>
+          <div class="settings-label">Global Hotkey</div>
+          <div class="settings-desc">Click and press modifier + key (e.g. ⌥ Space or ⌘ Space)</div>
         </div>
         <button
           type="button"
@@ -162,14 +161,14 @@ export function SettingsView(props: SettingsViewProps) {
           classList={{ recording: recording() }}
           onClick={() => (recording() ? stopRecording() : startRecording())}
         >
-          {recording() ? '按下组合键… (Esc 取消)' : formatHotkeyDisplay(props.settings.hotkey)}
+          {recording() ? 'Press shortcut… (Esc to cancel)' : formatHotkeyDisplay(props.settings.hotkey)}
         </button>
       </div>
 
       <div class="settings-row">
         <div class="settings-meta">
-          <div class="settings-label">双拼检索方案 · Shuangpin</div>
-          <div class="settings-desc">免切输入法拼音首字母与双拼直达中文应用</div>
+          <div class="settings-label">Shuangpin Scheme</div>
+          <div class="settings-desc">Double-pinyin index for Chinese app & command search</div>
         </div>
         <div class="segmented-group">
           <For each={SHUANGPIN_OPTIONS}>
@@ -189,8 +188,8 @@ export function SettingsView(props: SettingsViewProps) {
 
       <div class="settings-row">
         <div class="settings-meta">
-          <div class="settings-label">剪贴板历史保留 · Retention</div>
-          <div class="settings-desc">未置顶的剪贴板记录超过天数后自动清理</div>
+          <div class="settings-label">Clipboard Retention</div>
+          <div class="settings-desc">Auto-expire unpinned clipboard items after N days</div>
         </div>
         <div class="segmented-group tabular">
           <For each={RETENTION_OPTIONS}>
@@ -201,7 +200,7 @@ export function SettingsView(props: SettingsViewProps) {
                 classList={{ active: props.settings.retention_days === days }}
                 onClick={() => props.onUpdate({ retention_days: days })}
               >
-                {days} 天
+                {days}d
               </button>
             )}
           </For>
@@ -210,11 +209,11 @@ export function SettingsView(props: SettingsViewProps) {
 
       <div class="settings-row">
         <div class="settings-meta">
-          <div class="settings-label">纯文本配置文件 · config.toml</div>
+          <div class="settings-label">Configuration File</div>
           <div class="settings-desc settings-path tabular">{props.settings.config_path}</div>
         </div>
         <button type="button" class="settings-action-btn" onClick={props.onOpenConfigFile}>
-          编辑文件
+          Open File
         </button>
       </div>
     </div>
