@@ -5,8 +5,8 @@
   <key>LSUIElement</key>
   <true/>
   <key>NSAccessibilityUsageDescription</key>
-  <string>beck uses Accessibility to read selected text, inject snippets, and manage application windows.</string>
+  <string>Beck uses Accessibility to read selected text, inject snippets, and manage application windows.</string>
   <key>NSInputMonitoringUsageDescription</key>
-  <string>beck uses Input Monitoring for the global hotkey ring pre-buffer and silent snippet expansion.</string>
+  <string>Beck uses Input Monitoring for the global hotkey ring pre-buffer and silent snippet expansion.</string>
 </dict>
 </plist>
