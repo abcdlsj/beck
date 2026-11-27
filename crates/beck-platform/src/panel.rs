@@ -2,6 +2,8 @@ use anyhow::Result;
 
 /// Panel width locked at 680px per DESIGN.md Section 5.2.
 pub const PANEL_WIDTH: f64 = 680.0;
+/// Minimum panel height locked at 300px so secondary ⌘K action popovers never clip.
+pub const PANEL_MIN_HEIGHT: f64 = 300.0;
 /// Maximum panel height locked at 440px (52 + 358 + 30).
 pub const PANEL_MAX_HEIGHT: f64 = 440.0;
 /// Top edge anchored at 22% of active screen height.
@@ -161,7 +163,7 @@ mod mac {
         }
         let mtm = unsafe { MainThreadMarker::new_unchecked() };
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
-        let clamped_h = height.clamp(82.0, PANEL_MAX_HEIGHT);
+        let clamped_h = height.clamp(PANEL_MIN_HEIGHT, PANEL_MAX_HEIGHT);
 
         let mouse = NSEvent::mouseLocation();
         let screens = NSScreen::screens(mtm);

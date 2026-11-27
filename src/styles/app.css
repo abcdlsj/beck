@@ -3,6 +3,8 @@
 .panel-shell {
   position: relative;
   width: 680px;
+  height: 100%;
+  min-height: 300px;
   max-height: 440px;
   border-radius: 12px;
   background: var(--bg-glass);
@@ -156,8 +158,9 @@
   animation: breathing-dot 1.2s ease-in-out infinite;
 }
 
-/* 2. Main Stage — dynamic height up to 358px */
+/* 2. Main Stage — fills space between 52px header and 30px footer (up to 358px) */
 .main-stage {
+  flex: 1;
   max-height: 358px;
   display: flex;
   flex-direction: column;
@@ -754,7 +757,7 @@
   right: 8px;
   bottom: 36px;
   width: 240px;
-  max-height: 220px;
+  max-height: min(220px, calc(100% - 94px));
   border-radius: 8px;
   background: var(--surface-popover);
   border: 0.5px solid var(--border-outer);

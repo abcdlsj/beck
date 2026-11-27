@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import type { SecondaryAction } from '../types/ipc';
 
 interface ActionPopoverProps {
@@ -16,6 +16,7 @@ export function ActionPopover(props: ActionPopoverProps) {
 
   let filterEl: HTMLInputElement | undefined;
   let aliasEl: HTMLInputElement | undefined;
+  let listEl: HTMLDivElement | undefined;
 
   const filtered = createMemo(() => {
     const q = filter().trim().toLowerCase();
@@ -30,6 +31,7 @@ export function ActionPopover(props: ActionPopoverProps) {
       setAliasMode(false);
       setAliasInput('');
       queueMicrotask(() => filterEl?.focus());
+      requestAnimationFrame(() => filterEl?.focus());
     }
   });
 
@@ -40,17 +42,30 @@ export function ActionPopover(props: ActionPopoverProps) {
     }
   });
 
+  createEffect(() => {
+    if (!props.open || aliasMode() || !listEl) return;
+    const idx = selectedIdx();
+    const row = listEl.querySelector(`[data-act-idx="${idx}"]`) as HTMLElement | null;
+    row?.scrollIntoView({ block: 'nearest' });
+  });
+
   const triggerAction = (act: SecondaryAction | undefined) => {
     if (!act) return;
     if (act.id === 'pin_alias') {
       setAliasMode(true);
       queueMicrotask(() => aliasEl?.focus());
+      requestAnimationFrame(() => aliasEl?.focus());
       return;
     }
     props.onExecute(act);
   };
 
-  const handleKeyDown = (e: KeyboardEvent) => {
+  const handleWindowKeyDown = (e: KeyboardEvent) => {
+    if (!props.open) return;
+
+    // ⌘K closes popover cleanly (handled by App.tsx too, skip double handling)
+    if (e.metaKey && e.key.toLowerCase() === 'k') return;
+
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -99,9 +114,16 @@ export function ActionPopover(props: ActionPopoverProps) {
     }
   };
 
+  onMount(() => {
+    window.addEventListener('keydown', handleWindowKeyDown, true);
+    onCleanup(() => {
+      window.removeEventListener('keydown', handleWindowKeyDown, true);
+    });
+  });
+
   return (
     <Show when={props.open}>
-      <div class="action-popover" onKeyDown={handleKeyDown}>
+      <div class="action-popover">
         <Show
           when={!aliasMode()}
           fallback={
@@ -131,10 +153,11 @@ export function ActionPopover(props: ActionPopoverProps) {
               setSelectedIdx(0);
             }}
           />
-          <div class="action-popover-list scroll-area">
+          <div ref={listEl} class="action-popover-list scroll-area">
             <For each={filtered()}>
               {(act, i) => (
                 <div
+                  data-act-idx={i()}
                   class="action-popover-item"
                   classList={{
                     selected: selectedIdx() === i(),

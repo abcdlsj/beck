@@ -37,6 +37,7 @@ const FOOTER_H = 30;
 const ROW_H = 40;
 const CALC_H = 72;
 const MAX_STAGE_H = 358;
+const MIN_PANEL_H = 300;
 
 export default function App() {
   const [mode, setMode] = createSignal<ViewMode>('root');
@@ -168,7 +169,8 @@ export default function App() {
         : fallbackRows().length;
     const calcH = calc() ? CALC_H : 0;
     const stageH = Math.min(MAX_STAGE_H, 12 + calcH + rows * ROW_H);
-    return Math.max(HEADER_H + FOOTER_H + 52, HEADER_H + stageH + FOOTER_H);
+    const minH = popoverOpen() ? Math.max(MIN_PANEL_H, 320) : MIN_PANEL_H;
+    return Math.max(minH, HEADER_H + stageH + FOOTER_H);
   });
 
   createEffect(() => {
