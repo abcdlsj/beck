@@ -106,6 +106,13 @@ export function HeaderBar(props: HeaderBarProps) {
         </span>
       </Show>
 
+      <Show when={props.mode === 'stats'}>
+        <span class="header-capsule">Stats &amp; Wrapped</span>
+        <span class="header-capsule-muted" style={{ 'font-size': '12.5px' }}>
+          Local-first telemetry in ~/Library/Application Support/beck/state.db
+        </span>
+      </Show>
+
       <Show when={props.mode === 'slots'}>
         <span class="header-capsule">{props.slotTitle}</span>
         <div class="slots-row">

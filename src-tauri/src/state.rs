@@ -8,7 +8,9 @@ use beck_core::config::{
     ConfigWatcher, LoadedWorkspaceConfig, PromptDef, PromptInputSource, PromptOutputMode,
     ScriptMode,
 };
-use beck_core::db::{ClipboardEntry, ClipboardKind, StateDb, format_bytes};
+use beck_core::db::{
+    ClipboardEntry, ClipboardKind, StateDb, UsageEventInput, UsageStatsReport, format_bytes,
+};
 use beck_core::paths::BeckPaths;
 use beck_core::pinyin::{SearchIndexText, ShuangpinScheme};
 use beck_core::platform_api::{
@@ -98,6 +100,7 @@ pub enum ExecuteResponse {
         slots: Vec<String>,
     },
     EnterSettings,
+    EnterStats,
     EnterStreamCanvas {
         run_id: String,
         prompt_id: String,
@@ -232,6 +235,9 @@ impl BeckDaemon {
         }
         if let Ok(frec) = db.load_all_frecency() {
             search.set_frecency(frec);
+        }
+        if let Ok(affinity) = db.load_all_query_affinity() {
+            search.set_query_affinity(affinity);
         }
 
         let rt = tauri::async_runtime::handle().inner().clone();
@@ -657,6 +663,18 @@ impl BeckDaemon {
         let frontmost_app = ctx.frontmost_app_name.clone();
         *self.context.write() = ctx;
 
+        // Record local wake event for annual Wrapped telemetry
+        let _ = self.db.record_usage_event(UsageEventInput {
+            event_type: "wake".into(),
+            category: "launcher".into(),
+            item_id: None,
+            item_title: None,
+            matched_alias: None,
+            query_len: 0,
+            frontmost_app: frontmost_app.clone(),
+            elapsed_ms: 0,
+        });
+
         *self.last_shown_at.lock() = std::time::Instant::now();
         let preserve_state = self
             .dismissed_by_blur
@@ -781,6 +799,21 @@ impl BeckDaemon {
         });
     }
 
+    pub fn get_usage_stats(&self, year: Option<i32>) -> Result<UsageStatsReport> {
+        self.db.get_usage_stats(year)
+    }
+
+    pub fn export_usage_stats(&self, year: Option<i32>) -> Result<String> {
+        let label = year
+            .map(|y| y.to_string())
+            .unwrap_or_else(|| "all-time".to_string());
+        let out_path = self.paths.state_dir.join(format!("wrapped-{label}.json"));
+        self.db.export_usage_stats_json(year, &out_path)?;
+        let path_str = out_path.to_string_lossy().to_string();
+        let _ = self.platform.write_clipboard_text(&path_str);
+        Ok(path_str)
+    }
+
     pub fn get_settings(&self) -> SettingsSnapshot {
         let ws = self.workspace.read();
         SettingsSnapshot {
@@ -878,6 +911,16 @@ impl BeckDaemon {
         };
         let ctx = self.platform.harvest_context();
         let rendered = render_template(&snip.content, &ctx, &HashMap::new(), None);
+        let _ = self.db.record_usage_event(UsageEventInput {
+            event_type: "snippet_silent".into(),
+            category: "snippet".into(),
+            item_id: Some(format!("snippet:{}", snip.id)),
+            item_title: Some(snip.title.clone()),
+            matched_alias: Some(keyword.to_string()),
+            query_len: keyword.chars().count(),
+            frontmost_app: ctx.frontmost_app_name.clone(),
+            elapsed_ms: 0,
+        });
         let _ = beck_platform::selection::expand_abbreviation_at_cursor(
             keyword.chars().count(),
             &rendered.text,
@@ -989,6 +1032,16 @@ impl BeckDaemon {
             {
                 self.platform.terminate_process(pid, secondary)?;
                 let sig = if secondary { "SIGKILL" } else { "SIGTERM" };
+                let _ = self.db.record_usage_event(UsageEventInput {
+                    event_type: "port_kill".into(),
+                    category: "port".into(),
+                    item_id: Some(format!("port:{port_s}")),
+                    item_title: Some(format!(":{port_s} ({sig})")),
+                    matched_alias: None,
+                    query_len: raw_query.as_deref().map(|q| q.chars().count()).unwrap_or(0),
+                    frontmost_app: self.context.read().frontmost_app_name.clone(),
+                    elapsed_ms: 0,
+                });
                 return Ok(ExecuteResponse::Done {
                     hide_panel: false,
                     feedback: Some(format!("Sent {sig} to PID {pid} (:{port_s})")),
@@ -1003,10 +1056,55 @@ impl BeckDaemon {
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("item not found: {item_id}"))?;
 
-        // Record Frecency muscle memory
+        // Record Frecency + Per-Query Affinity + Rich Local Usage Event
         if let Ok(rec) = self.db.record_usage(&entry.id) {
             self.search.write().update_frecency_record(rec);
         }
+        let q_trimmed = raw_query.as_deref().unwrap_or("").trim();
+        if !q_trimmed.is_empty()
+            && let Ok(Some(aff)) = self.db.record_query_affinity(q_trimmed, &entry.id)
+        {
+            self.search.write().update_query_affinity_record(aff);
+        }
+        let matched_alias = if !q_trimmed.is_empty()
+            && entry
+                .configured_alias
+                .as_deref()
+                .map(|a| a.eq_ignore_ascii_case(q_trimmed))
+                .unwrap_or(false)
+        {
+            Some(q_trimmed.to_lowercase())
+        } else {
+            None
+        };
+        let (event_type, category) = match &entry.payload {
+            CatalogPayload::App(_) => ("launch_app", "app"),
+            CatalogPayload::Window(_) => ("window_tile", "window"),
+            CatalogPayload::Port(_) => ("port_kill", "port"),
+            CatalogPayload::Snippet(_) => ("snippet_expand", "snippet"),
+            CatalogPayload::Quicklink(_) => ("quicklink", "quicklink"),
+            CatalogPayload::Prompt(_) => ("ai_run", "prompt"),
+            CatalogPayload::Script(_) => ("script_run", "script"),
+            CatalogPayload::OpenClipboardHistory => ("open_clipboard", "clipboard"),
+            CatalogPayload::OpenSnippetsBrowser => ("open_snippets", "snippet"),
+            CatalogPayload::OpenSettings => ("open_settings", "builtin"),
+            CatalogPayload::OpenStats => ("open_stats", "builtin"),
+            CatalogPayload::OpenConfigFile => ("open_config", "builtin"),
+            CatalogPayload::TriggerGitSync => ("sync_git", "builtin"),
+            CatalogPayload::TriggerS3Sync => ("sync_s3", "builtin"),
+            CatalogPayload::ReloadConfig => ("reload_config", "builtin"),
+            CatalogPayload::QuitApp => ("quit", "builtin"),
+        };
+        let _ = self.db.record_usage_event(UsageEventInput {
+            event_type: event_type.into(),
+            category: category.into(),
+            item_id: Some(entry.id.clone()),
+            item_title: Some(entry.title.clone()),
+            matched_alias,
+            query_len: q_trimmed.chars().count(),
+            frontmost_app: self.context.read().frontmost_app_name.clone(),
+            elapsed_ms: 0,
+        });
 
         match entry.payload {
             CatalogPayload::App(app) => {
@@ -1046,6 +1144,7 @@ impl BeckDaemon {
                 title: "Snippets".into(),
             }),
             CatalogPayload::OpenSettings => Ok(ExecuteResponse::EnterSettings),
+            CatalogPayload::OpenStats => Ok(ExecuteResponse::EnterStats),
             CatalogPayload::OpenConfigFile => {
                 self.platform.launch_application(&self.paths.config_file())?;
                 self.hide_panel(app_handle);

@@ -2,6 +2,7 @@ mod state;
 
 use beck_core::catalog::CatalogPayload;
 use beck_core::color::parse_color;
+use beck_core::db::{UsageEventInput, UsageStatsReport};
 use beck_core::platform_api::PlatformApi;
 use beck_core::template::render_template;
 use state::{
@@ -62,6 +63,16 @@ fn execute_calc_action(
     value: String,
     inject: bool,
 ) -> Result<String, String> {
+    let _ = daemon.db.record_usage_event(UsageEventInput {
+        event_type: if inject { "calc_inject" } else { "calc_copy" }.into(),
+        category: "calc".into(),
+        item_id: Some("calc:inline".into()),
+        item_title: Some("Inline Calculator".into()),
+        matched_alias: None,
+        query_len: value.chars().count(),
+        frontmost_app: daemon.context.read().frontmost_app_name.clone(),
+        elapsed_ms: 0,
+    });
     if inject {
         daemon.hide_panel(&app);
         std::thread::sleep(std::time::Duration::from_millis(45));
@@ -88,6 +99,16 @@ fn execute_fallback(
     query: String,
 ) -> Result<ExecuteResponse, String> {
     if kind == "web" {
+        let _ = daemon.db.record_usage_event(UsageEventInput {
+            event_type: "web_search".into(),
+            category: "web".into(),
+            item_id: Some("fallback:web".into()),
+            item_title: Some("Web Search".into()),
+            matched_alias: None,
+            query_len: query.chars().count(),
+            frontmost_app: daemon.context.read().frontmost_app_name.clone(),
+            elapsed_ms: 0,
+        });
         let tpl = daemon.workspace.read().config.general.search_engine_url.clone();
         let encoded = percent_encoding::utf8_percent_encode(
             query.trim(),
@@ -162,6 +183,21 @@ fn execute_split_item(
                 .db
                 .load_clipboard_full_text(&entry)
                 .map_err(|e| e.to_string())?;
+            let _ = daemon.db.record_usage_event(UsageEventInput {
+                event_type: if copy_only {
+                    "clipboard_copy"
+                } else {
+                    "clipboard_paste"
+                }
+                .into(),
+                category: "clipboard".into(),
+                item_id: Some("builtin:clipboard".into()),
+                item_title: Some("Clipboard History".into()),
+                matched_alias: None,
+                query_len: 0,
+                frontmost_app: daemon.context.read().frontmost_app_name.clone(),
+                elapsed_ms: 0,
+            });
             daemon.hide_panel(&app);
             if copy_only {
                 daemon
@@ -591,6 +627,22 @@ fn update_settings(
     daemon.update_settings(patch).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn get_usage_stats(
+    daemon: State<'_, Arc<BeckDaemon>>,
+    year: Option<i32>,
+) -> Result<UsageStatsReport, String> {
+    daemon.get_usage_stats(year).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_usage_stats(
+    daemon: State<'_, Arc<BeckDaemon>>,
+    year: Option<i32>,
+) -> Result<String, String> {
+    daemon.export_usage_stats(year).map_err(|e| e.to_string())
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -678,6 +730,8 @@ pub fn run() {
             open_config_file,
             get_settings,
             update_settings,
+            get_usage_stats,
+            export_usage_stats,
         ])
         .on_window_event(move |window, event| {
             if let tauri::WindowEvent::Focused(false) = event {

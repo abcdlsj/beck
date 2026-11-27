@@ -70,6 +70,7 @@ pub enum CatalogPayload {
     OpenClipboardHistory,
     OpenSnippetsBrowser,
     OpenSettings,
+    OpenStats,
     OpenConfigFile,
     TriggerGitSync,
     TriggerS3Sync,
@@ -163,6 +164,15 @@ impl CatalogEntry {
                 "Appearance, global hotkey, shuangpin & config",
                 Some("cfg"),
                 CatalogPayload::OpenSettings,
+                scheme,
+            ),
+            Self::make_builtin(
+                "builtin:stats",
+                CatalogKind::Builtin,
+                "Stats & Wrapped",
+                "Local usage analytics, streaks, top apps & JSON export",
+                Some("stats"),
+                CatalogPayload::OpenStats,
                 scheme,
             ),
             Self::make_builtin(

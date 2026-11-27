@@ -17,6 +17,7 @@ import type {
   SettingsSnapshot,
   SplitListItem,
   SplitPreviewResponse,
+  UsageStatsReport,
   ViewMode,
 } from './types/ipc';
 import { HeaderBar } from './components/HeaderBar';
@@ -26,6 +27,7 @@ import { StreamCanvas } from './components/StreamCanvas';
 import { ActionPopover } from './components/ActionPopover';
 import { FooterBar } from './components/FooterBar';
 import { SettingsView } from './components/SettingsView';
+import { StatsView } from './components/StatsView';
 
 const HEADER_H = 52;
 const FOOTER_H = 30;
@@ -94,6 +96,10 @@ export default function App() {
   });
   const [recordingHotkey, setRecordingHotkey] = createSignal(false);
 
+  // Local Stats & Wrapped view state
+  const [statsYear, setStatsYear] = createSignal<number | null>(new Date().getFullYear());
+  const [statsReport, setStatsReport] = createSignal<UsageStatsReport | null>(null);
+
   // ⌘K Secondary action popover
   const [popoverOpen, setPopoverOpen] = createSignal(false);
   const [popoverActions, setPopoverActions] = createSignal<SecondaryAction[]>([]);
@@ -134,7 +140,7 @@ export default function App() {
 
   // Compute exact dynamic panel height anchored from top 22% (Section 5.2)
   const desiredHeight = createMemo(() => {
-    if (mode() === 'split' || mode() === 'canvas' || mode() === 'settings') {
+    if (mode() === 'split' || mode() === 'canvas' || mode() === 'settings' || mode() === 'stats') {
       return HEADER_H + MAX_STAGE_H + FOOTER_H;
     }
     const rows =
@@ -243,6 +249,9 @@ export default function App() {
       case 'enter_settings':
         void openSettingsView();
         break;
+      case 'enter_stats':
+        void openStatsView(new Date().getFullYear());
+        break;
       case 'enter_stream_canvas':
         setSavedRootQuery(rootQuery());
         setCanvasRunId(res.run_id);
@@ -320,7 +329,7 @@ export default function App() {
   };
 
   const openActionPopover = async () => {
-    if (mode() === 'canvas' || mode() === 'slots' || mode() === 'settings') return;
+    if (mode() === 'canvas' || mode() === 'slots' || mode() === 'settings' || mode() === 'stats') return;
     let source = 'root';
     let itemId = '';
     if (mode() === 'split') {
@@ -362,6 +371,28 @@ export default function App() {
       showFeedback(String(err), true);
     }
     queueMicrotask(() => headerInputEl?.focus());
+  };
+
+  const openStatsView = async (year: number | null) => {
+    setSavedRootQuery(rootQuery());
+    setPopoverOpen(false);
+    setStatsYear(year);
+    setMode('stats');
+    try {
+      const report = await api.getUsageStats(year);
+      setStatsReport(report);
+    } catch (err) {
+      showFeedback(String(err), true);
+    }
+  };
+
+  const handleExportStats = async () => {
+    try {
+      const path = await api.exportUsageStats(statsYear());
+      showFeedback(`Exported JSON & copied path: ${path.split('/').pop()}`);
+    } catch (err) {
+      showFeedback(String(err), true);
+    }
   };
 
   const openSettingsView = async () => {
@@ -784,6 +815,14 @@ export default function App() {
         danger: false,
       };
     }
+    if (m === 'stats') {
+      return {
+        summary: `Esc to return · stored locally in state.db`,
+        primary: 'Back',
+        secondary: null,
+        danger: false,
+      };
+    }
     if (m === 'slots') {
       return {
         summary: `Tab to cycle · ⌫ to cancel`,
@@ -904,6 +943,15 @@ export default function App() {
             onUpdate={(patch) => void handleSettingsUpdate(patch)}
             onOpenConfigFile={() => void api.openConfigFile()}
             onRecordingChange={setRecordingHotkey}
+          />
+        </Show>
+
+        <Show when={mode() === 'stats'}>
+          <StatsView
+            report={statsReport()}
+            selectedYear={statsYear()}
+            onYearChange={(yr) => void openStatsView(yr)}
+            onExportJson={() => void handleExportStats()}
           />
         </Show>
 

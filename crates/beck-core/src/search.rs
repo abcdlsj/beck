@@ -1,13 +1,14 @@
 use crate::catalog::{CatalogEntry, ProjectedItem};
-use crate::db::FrecencyRecord;
+use crate::db::{FrecencyRecord, QueryAffinityRecord};
 use crate::hlc::current_unix_ms;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::collections::HashMap;
 
-/// Deterministic 2-tier search engine:
+/// Deterministic + intelligent multi-signal search engine:
 /// 1. Exact pinned alias hit unconditionally ranks at index 0.
-/// 2. Nucleo fuzzy match across raw + full pinyin + initials + shuangpin + exponential-decay Frecency.
+/// 2. Per-query affinity learning (`query -> item_id`) + Nucleo fuzzy match across
+///    raw / full pinyin / initials / shuangpin + match-quality bonus + multi-window Frecency.
 pub struct SearchEngine {
     entries: Vec<CatalogEntry>,
     /// alias -> item_id
@@ -15,6 +16,8 @@ pub struct SearchEngine {
     /// item_id -> alias (reverse lookup for display badge)
     item_to_alias: HashMap<String, String>,
     frecency: HashMap<String, FrecencyRecord>,
+    /// (query_lower, item_id) -> learned selection frequency & recency
+    query_affinity: HashMap<(String, String), QueryAffinityRecord>,
 }
 
 impl SearchEngine {
@@ -24,6 +27,7 @@ impl SearchEngine {
             pinned_aliases: HashMap::new(),
             item_to_alias: HashMap::new(),
             frecency: HashMap::new(),
+            query_affinity: HashMap::new(),
         }
     }
 
@@ -55,6 +59,15 @@ impl SearchEngine {
         self.frecency.insert(rec.item_id.clone(), rec);
     }
 
+    pub fn set_query_affinity(&mut self, map: HashMap<(String, String), QueryAffinityRecord>) {
+        self.query_affinity = map;
+    }
+
+    pub fn update_query_affinity_record(&mut self, rec: QueryAffinityRecord) {
+        self.query_affinity
+            .insert((rec.query.clone(), rec.item_id.clone()), rec);
+    }
+
     /// Runs single-keystroke query in <2ms, returning top `limit` projected items.
     pub fn search(&self, raw_query: &str, limit: usize) -> Vec<ProjectedItem> {
         let query = raw_query.trim();
@@ -65,11 +78,12 @@ impl SearchEngine {
                 .entries
                 .iter()
                 .map(|entry| {
-                    let base = frecency_score(self.frecency.get(&entry.id), now_ms);
-                    // Keep core utilities gently surfaced when frecency is cold
+                    let base = multi_window_frecency(self.frecency.get(&entry.id), now_ms);
                     let cold_boost = match entry.id.as_str() {
-                        "builtin:clipboard" => 0.4,
-                        "builtin:snippets" => 0.3,
+                        "builtin:clipboard" => 0.45,
+                        "builtin:snippets" => 0.35,
+                        "builtin:settings" => 0.25,
+                        "builtin:stats" => 0.20,
                         _ => 0.0,
                     };
                     (entry, base + cold_boost)
@@ -151,9 +165,27 @@ impl SearchEngine {
             }
 
             if let Some(fuzzy) = best_match {
-                let frec = frecency_score(self.frecency.get(&entry.id), now_ms);
-                // Combine fuzzy compactness + frecency bonus (scaled cleanly without overpowering tight matches)
-                let combined = (fuzzy as u64) * 100 + (frec * 25.0) as u64;
+                let title_lower = entry.title.to_lowercase();
+                let quality_bonus: u64 = if title_lower == lower_q {
+                    3500
+                } else if title_lower.starts_with(&lower_q) {
+                    1800
+                } else if entry.search_primary.initials.starts_with(&lower_q)
+                    || entry.search_primary.shuangpin.starts_with(&lower_q)
+                {
+                    1200
+                } else {
+                    0
+                };
+
+                // Per-query learned affinity (exact query > prefix query)
+                let affinity_bonus = self.query_affinity_bonus(&lower_q, &entry.id, now_ms);
+
+                // Multi-window global frecency (1d recency + 7d habit + log lifetime familiarity)
+                let frec = multi_window_frecency(self.frecency.get(&entry.id), now_ms);
+                let frec_bonus = (frec * 320.0) as u64;
+
+                let combined = (fuzzy as u64) * 100 + quality_bonus + affinity_bonus + frec_bonus;
                 scored.push((entry, combined));
             }
         }
@@ -165,6 +197,25 @@ impl SearchEngine {
             .map(|(e, _)| e.project(self.item_to_alias.get(&e.id).cloned()))
             .collect()
     }
+
+    fn query_affinity_bonus(&self, lower_q: &str, item_id: &str, now_ms: u64) -> u64 {
+        let mut bonus = 0.0;
+        if let Some(exact) = self
+            .query_affinity
+            .get(&(lower_q.to_string(), item_id.to_string()))
+        {
+            bonus += decay_weight(exact.count, exact.last_used_ms, now_ms, 14.0) * 4500.0;
+        }
+        // Prefix affinity: typing "ch" benefits from previous selections of "chr" / "chrome"
+        if lower_q.len() >= 2 {
+            for ((q, id), rec) in &self.query_affinity {
+                if id == item_id && q.len() > lower_q.len() && q.starts_with(lower_q) {
+                    bonus += decay_weight(rec.count, rec.last_used_ms, now_ms, 14.0) * 900.0;
+                }
+            }
+        }
+        bonus as u64
+    }
 }
 
 impl Default for SearchEngine {
@@ -173,16 +224,22 @@ impl Default for SearchEngine {
     }
 }
 
-/// Frecency = count * exp(-ln(2) * age_days / half_life_days)
-pub fn frecency_score(rec: Option<&FrecencyRecord>, now_ms: u64) -> f64 {
+fn decay_weight(count: u32, last_used_ms: u64, now_ms: u64, half_life_days: f64) -> f64 {
+    let age_ms = now_ms.saturating_sub(last_used_ms) as f64;
+    let age_days = age_ms / (1000.0 * 60.0 * 60.0 * 24.0);
+    let decay = (-std::f64::consts::LN_2 * age_days / half_life_days).exp();
+    (1.0 + (count as f64).ln_1p()) * decay
+}
+
+/// Multi-window Frecency combining short-term recency (1d), weekly habit (7d), and long-term familiarity.
+pub fn multi_window_frecency(rec: Option<&FrecencyRecord>, now_ms: u64) -> f64 {
     let Some(r) = rec else {
         return 0.0;
     };
-    let age_ms = now_ms.saturating_sub(r.last_used_ms) as f64;
-    let age_days = age_ms / (1000.0 * 60.0 * 60.0 * 24.0);
-    let half_life_days = 7.0;
-    let decay = (-std::f64::consts::LN_2 * age_days / half_life_days).exp();
-    (r.count as f64) * decay
+    let short_term = decay_weight(r.count, r.last_used_ms, now_ms, 1.0);
+    let mid_term = decay_weight(r.count, r.last_used_ms, now_ms, 7.0);
+    let lifetime = (r.count as f64).ln_1p();
+    0.45 * short_term + 0.40 * mid_term + 0.15 * lifetime
 }
 
 #[cfg(test)]
@@ -235,6 +292,17 @@ mod tests {
         assert_eq!(res_py[0].id, "app:com.tencent.xinWeChat");
         let res_sp = engine.search("wwxb", 8);
         assert_eq!(res_sp[0].id, "app:com.tencent.xinWeChat");
+
+        // Query-affinity learning: selecting Chrome for "ch" promotes it to #0
+        engine.update_query_affinity_record(QueryAffinityRecord {
+            query: "co".into(),
+            item_id: "app:com.microsoft.VSCode".into(),
+            count: 3,
+            last_used_ms: current_unix_ms(),
+            hlc: "1".into(),
+        });
+        let res_aff = engine.search("co", 8);
+        assert_eq!(res_aff[0].id, "app:com.microsoft.VSCode");
 
         let elapsed = start.elapsed();
         assert!(elapsed.as_millis() < 20, "search took {:?}", elapsed);

@@ -75,11 +75,57 @@ export interface SettingsPatch {
   retention_days?: number;
 }
 
+export interface RankedStat {
+  id: string;
+  title: string;
+  category: string;
+  count: number;
+}
+
+export interface CategoryStat {
+  category: string;
+  count: number;
+  percentage: number;
+}
+
+export interface MonthStat {
+  month: number;
+  wakes: number;
+  actions: number;
+}
+
+export interface DayStat {
+  date: string;
+  count: number;
+}
+
+export interface UsageStatsReport {
+  year: number | null;
+  available_years: number[];
+  total_wakes: number;
+  total_actions: number;
+  active_days: number;
+  current_streak_days: number;
+  longest_streak_days: number;
+  peak_hour: number;
+  busiest_weekday: number;
+  hourly_distribution: number[];
+  weekday_distribution: number[];
+  monthly_activity: MonthStat[];
+  daily_heatmap: DayStat[];
+  category_breakdown: CategoryStat[];
+  top_apps: RankedStat[];
+  top_items: RankedStat[];
+  top_aliases: RankedStat[];
+  estimated_time_saved_secs: number;
+}
+
 export type ExecuteResponse =
   | { kind: 'done'; hide_panel: boolean; feedback: string | null }
   | { kind: 'enter_split_inspector'; source: string; title: string }
   | { kind: 'enter_inline_slots'; item_id: string; title: string; slots: string[] }
   | { kind: 'enter_settings' }
+  | { kind: 'enter_stats' }
   | {
       kind: 'enter_stream_canvas';
       run_id: string;
@@ -161,4 +207,4 @@ export type StreamEvent =
   | { type: 'error'; run_id: string; message: string; status_code: number | null; exit_code: number | null }
   | { type: 'cancelled'; run_id: string };
 
-export type ViewMode = 'root' | 'split' | 'canvas' | 'slots' | 'settings';
+export type ViewMode = 'root' | 'split' | 'canvas' | 'slots' | 'settings' | 'stats';

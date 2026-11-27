@@ -984,3 +984,151 @@
 .settings-action-btn:hover {
   background: var(--row-selected);
 }
+
+/* Local Analytics & Wrapped Stats View */
+.stats-stage {
+  height: 358px;
+  padding: 12px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.stats-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.stats-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+}
+
+.stats-kpi-card {
+  padding: 9px 10px;
+  border-radius: 6px;
+  background: var(--surface-slot);
+  border: 0.5px solid var(--divider);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.stats-kpi-val {
+  font-family: var(--font-mono);
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.stats-kpi-label {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--text-tertiary);
+}
+
+.stats-columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.stats-panel {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--surface-slot);
+  border: 0.5px solid var(--divider);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.stats-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.stats-panel-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.stats-panel-sub {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.stats-empty {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  padding: 6px 0;
+}
+
+.stats-rank-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.stats-rank-row {
+  display: grid;
+  grid-template-columns: 112px 1fr 32px;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.stats-rank-name {
+  color: var(--text-list-title);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stats-bar-track {
+  height: 5px;
+  border-radius: 3px;
+  background: var(--divider);
+  overflow: hidden;
+}
+
+.stats-bar-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--text-secondary);
+}
+
+.stats-rank-count {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  text-align: right;
+}
+
+.stats-sparkline {
+  height: 36px;
+  display: grid;
+  grid-template-columns: repeat(24, 1fr);
+  align-items: end;
+  gap: 3px;
+}
+
+.stats-spark-bar {
+  border-radius: 2px 2px 0 0;
+  background: var(--text-tertiary);
+  opacity: 0.55;
+}
+
+.stats-spark-bar.peak {
+  background: var(--text-primary);
+  opacity: 1;
+}

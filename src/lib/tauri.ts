@@ -11,6 +11,7 @@ import type {
   SplitListItem,
   SplitPreviewResponse,
   StreamEvent,
+  UsageStatsReport,
   WakePayload,
 } from '../types/ipc';
 
@@ -89,6 +90,8 @@ export const api = {
   openConfigFile: () => invoke<void>('open_config_file'),
   getSettings: () => invoke<SettingsSnapshot>('get_settings'),
   updateSettings: (patch: SettingsPatch) => invoke<SettingsSnapshot>('update_settings', { patch }),
+  getUsageStats: (year: number | null) => invoke<UsageStatsReport>('get_usage_stats', { year }),
+  exportUsageStats: (year: number | null) => invoke<string>('export_usage_stats', { year }),
 };
 
 export function onWake(cb: (payload: WakePayload) => void): Promise<UnlistenFn> {

@@ -70,6 +70,78 @@ pub struct FrecencyRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueryAffinityRecord {
+    pub query: String,
+    pub item_id: String,
+    pub count: u32,
+    pub last_used_ms: u64,
+    pub hlc: String,
+}
+
+/// Privacy-safe structured telemetry event stored strictly locally in `state.db` for annual Wrapped summaries.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageEventInput {
+    pub event_type: String,
+    pub category: String,
+    pub item_id: Option<String>,
+    pub item_title: Option<String>,
+    pub matched_alias: Option<String>,
+    pub query_len: usize,
+    pub frontmost_app: Option<String>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RankedStat {
+    pub id: String,
+    pub title: String,
+    pub category: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CategoryStat {
+    pub category: String,
+    pub count: u64,
+    pub percentage: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonthStat {
+    pub month: u32,
+    pub wakes: u64,
+    pub actions: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DayStat {
+    pub date: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageStatsReport {
+    pub year: Option<i32>,
+    pub available_years: Vec<i32>,
+    pub total_wakes: u64,
+    pub total_actions: u64,
+    pub active_days: u64,
+    pub current_streak_days: u64,
+    pub longest_streak_days: u64,
+    pub peak_hour: u32,
+    pub busiest_weekday: u32,
+    pub hourly_distribution: Vec<u64>,
+    pub weekday_distribution: Vec<u64>,
+    pub monthly_activity: Vec<MonthStat>,
+    pub daily_heatmap: Vec<DayStat>,
+    pub category_breakdown: Vec<CategoryStat>,
+    pub top_apps: Vec<RankedStat>,
+    pub top_items: Vec<RankedStat>,
+    pub top_aliases: Vec<RankedStat>,
+    pub estimated_time_saved_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncOp {
     pub hlc: String,
     pub op_type: String,
@@ -104,6 +176,40 @@ impl StateDb {
                 last_used_ms INTEGER NOT NULL,
                 hlc TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS query_affinity (
+                query TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                count INTEGER NOT NULL,
+                last_used_ms INTEGER NOT NULL,
+                hlc TEXT NOT NULL,
+                PRIMARY KEY (query, item_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS usage_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts_ms INTEGER NOT NULL,
+                local_date TEXT NOT NULL,
+                year INTEGER NOT NULL,
+                month INTEGER NOT NULL,
+                weekday INTEGER NOT NULL,
+                hour INTEGER NOT NULL,
+                event_type TEXT NOT NULL,
+                category TEXT NOT NULL,
+                item_id TEXT,
+                item_title TEXT,
+                matched_alias TEXT,
+                query_len INTEGER NOT NULL DEFAULT 0,
+                frontmost_app TEXT,
+                elapsed_ms INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_usage_year_type
+                ON usage_events(year, event_type);
+            CREATE INDEX IF NOT EXISTS idx_usage_date
+                ON usage_events(local_date);
+            CREATE INDEX IF NOT EXISTS idx_usage_item
+                ON usage_events(year, category, item_id);
 
             CREATE TABLE IF NOT EXISTS pinned_aliases (
                 alias TEXT PRIMARY KEY,
@@ -225,6 +331,426 @@ impl StateDb {
             map.insert(rec.item_id.clone(), rec);
         }
         Ok(map)
+    }
+
+    pub fn record_query_affinity(
+        &self,
+        raw_query: &str,
+        item_id: &str,
+    ) -> Result<Option<QueryAffinityRecord>> {
+        let query = raw_query.trim().to_lowercase();
+        if query.is_empty() || query.len() > 64 {
+            return Ok(None);
+        }
+        let now_ms = current_unix_ms();
+        let hlc = self.clock.tick().encode();
+        let conn = self.conn.lock();
+        let count: u32 = conn
+            .query_row(
+                "SELECT count FROM query_affinity WHERE query = ?1 AND item_id = ?2",
+                params![&query, item_id],
+                |r| r.get::<_, u32>(0),
+            )
+            .optional()?
+            .unwrap_or(0u32)
+            .saturating_add(1);
+
+        conn.execute(
+            "INSERT INTO query_affinity(query, item_id, count, last_used_ms, hlc)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(query, item_id) DO UPDATE SET
+               count = excluded.count,
+               last_used_ms = excluded.last_used_ms,
+               hlc = excluded.hlc",
+            params![&query, item_id, count, now_ms as i64, &hlc],
+        )?;
+
+        let rec = QueryAffinityRecord {
+            query: query.clone(),
+            item_id: item_id.to_string(),
+            count,
+            last_used_ms: now_ms,
+            hlc: hlc.clone(),
+        };
+        insert_oplog(
+            &conn,
+            &hlc,
+            "query_affinity_upsert",
+            &format!("{query}:{item_id}"),
+            &rec,
+        )?;
+        Ok(Some(rec))
+    }
+
+    pub fn load_all_query_affinity(&self) -> Result<HashMap<(String, String), QueryAffinityRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt =
+            conn.prepare("SELECT query, item_id, count, last_used_ms, hlc FROM query_affinity")?;
+        let mut map = HashMap::new();
+        let rows = stmt.query_map([], |r| {
+            Ok(QueryAffinityRecord {
+                query: r.get(0)?,
+                item_id: r.get(1)?,
+                count: r.get(2)?,
+                last_used_ms: r.get::<_, i64>(3)? as u64,
+                hlc: r.get(4)?,
+            })
+        })?;
+        for row in rows {
+            let rec = row?;
+            map.insert((rec.query.clone(), rec.item_id.clone()), rec);
+        }
+        Ok(map)
+    }
+
+    /// Records a privacy-safe local telemetry event for annual Wrapped reports & streak tracking.
+    pub fn record_usage_event(&self, ev: UsageEventInput) -> Result<()> {
+        use chrono::{Datelike, Local, Timelike};
+        let now = Local::now();
+        let ts_ms = now.timestamp_millis().max(0);
+        let local_date = now.format("%Y-%m-%d").to_string();
+        let year = now.year();
+        let month = now.month() as i64;
+        let weekday = now.weekday().num_days_from_monday() as i64;
+        let hour = now.hour() as i64;
+
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO usage_events(
+                ts_ms, local_date, year, month, weekday, hour,
+                event_type, category, item_id, item_title, matched_alias,
+                query_len, frontmost_app, elapsed_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                ts_ms,
+                local_date,
+                year,
+                month,
+                weekday,
+                hour,
+                ev.event_type,
+                ev.category,
+                ev.item_id,
+                ev.item_title,
+                ev.matched_alias,
+                ev.query_len as i64,
+                ev.frontmost_app,
+                ev.elapsed_ms as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Aggregates full multi-dimensional usage statistics for a given year (or all-time if `None`).
+    pub fn get_usage_stats(&self, year: Option<i32>) -> Result<UsageStatsReport> {
+        use chrono::{Datelike, Local, NaiveDate};
+        let conn = self.conn.lock();
+
+        let mut available_years = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT year FROM usage_events ORDER BY year DESC",
+            )?;
+            let rows = stmt.query_map([], |r| r.get::<_, i32>(0))?;
+            for r in rows {
+                available_years.push(r?);
+            }
+        }
+        let current_year = Local::now().year();
+        if !available_years.contains(&current_year) {
+            available_years.insert(0, current_year);
+        }
+
+        let year_filter = year.unwrap_or(0);
+        let all_years = year.is_none();
+
+        let total_wakes: u64 = conn.query_row(
+            "SELECT COUNT(*) FROM usage_events
+             WHERE (?1 = 1 OR year = ?2) AND event_type = 'wake'",
+            params![all_years as i32, year_filter],
+            |r| r.get::<_, i64>(0),
+        )? as u64;
+
+        let total_actions: u64 = conn.query_row(
+            "SELECT COUNT(*) FROM usage_events
+             WHERE (?1 = 1 OR year = ?2) AND event_type != 'wake'",
+            params![all_years as i32, year_filter],
+            |r| r.get::<_, i64>(0),
+        )? as u64;
+
+        // Daily activity heatmap & streak calculation
+        let mut daily_heatmap = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT local_date, COUNT(*) FROM usage_events
+                 WHERE (?1 = 1 OR year = ?2)
+                 GROUP BY local_date
+                 ORDER BY local_date ASC",
+            )?;
+            let rows = stmt.query_map(params![all_years as i32, year_filter], |r| {
+                Ok(DayStat {
+                    date: r.get(0)?,
+                    count: r.get::<_, i64>(1)? as u64,
+                })
+            })?;
+            for r in rows {
+                daily_heatmap.push(r?);
+            }
+        }
+        let active_days = daily_heatmap.len() as u64;
+
+        let mut longest_streak = 0u64;
+        let mut run_streak = 0u64;
+        let mut prev_date: Option<NaiveDate> = None;
+        for d in &daily_heatmap {
+            if let Ok(parsed) = NaiveDate::parse_from_str(&d.date, "%Y-%m-%d") {
+                if let Some(prev) = prev_date
+                    && parsed.signed_duration_since(prev).num_days() == 1
+                {
+                    run_streak += 1;
+                } else {
+                    run_streak = 1;
+                }
+                longest_streak = longest_streak.max(run_streak);
+                prev_date = Some(parsed);
+            }
+        }
+        let today = Local::now().date_naive();
+        let current_streak_days = match prev_date {
+            Some(last) if today.signed_duration_since(last).num_days() <= 1 => run_streak,
+            _ => 0,
+        };
+
+        // 24-hour distribution
+        let mut hourly_distribution = vec![0u64; 24];
+        {
+            let mut stmt = conn.prepare(
+                "SELECT hour, COUNT(*) FROM usage_events
+                 WHERE (?1 = 1 OR year = ?2)
+                 GROUP BY hour",
+            )?;
+            let rows = stmt.query_map(params![all_years as i32, year_filter], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (h, c) = row?;
+                if (0..24).contains(&h) {
+                    hourly_distribution[h as usize] = c as u64;
+                }
+            }
+        }
+        let peak_hour = hourly_distribution
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, c)| *c)
+            .map(|(h, _)| h as u32)
+            .unwrap_or(10);
+
+        // 7-day weekday distribution (0=Mon..6=Sun)
+        let mut weekday_distribution = vec![0u64; 7];
+        {
+            let mut stmt = conn.prepare(
+                "SELECT weekday, COUNT(*) FROM usage_events
+                 WHERE (?1 = 1 OR year = ?2)
+                 GROUP BY weekday",
+            )?;
+            let rows = stmt.query_map(params![all_years as i32, year_filter], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (w, c) = row?;
+                if (0..7).contains(&w) {
+                    weekday_distribution[w as usize] = c as u64;
+                }
+            }
+        }
+        let busiest_weekday = weekday_distribution
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, c)| *c)
+            .map(|(w, _)| w as u32)
+            .unwrap_or(0);
+
+        // 12-month breakdown
+        let mut monthly_activity: Vec<MonthStat> = (1..=12)
+            .map(|m| MonthStat {
+                month: m,
+                wakes: 0,
+                actions: 0,
+            })
+            .collect();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT month,
+                        SUM(CASE WHEN event_type = 'wake' THEN 1 ELSE 0 END),
+                        SUM(CASE WHEN event_type != 'wake' THEN 1 ELSE 0 END)
+                 FROM usage_events
+                 WHERE (?1 = 1 OR year = ?2)
+                 GROUP BY month",
+            )?;
+            let rows = stmt.query_map(params![all_years as i32, year_filter], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)? as u64,
+                    r.get::<_, i64>(2)? as u64,
+                ))
+            })?;
+            for row in rows {
+                let (m, w, a) = row?;
+                if (1..=12).contains(&m) {
+                    monthly_activity[(m - 1) as usize].wakes = w;
+                    monthly_activity[(m - 1) as usize].actions = a;
+                }
+            }
+        }
+
+        // Category breakdown (excluding bare wakes)
+        let mut category_breakdown = Vec::new();
+        let mut estimated_time_saved_secs = 0u64;
+        {
+            let mut stmt = conn.prepare(
+                "SELECT category, COUNT(*) FROM usage_events
+                 WHERE (?1 = 1 OR year = ?2) AND event_type != 'wake'
+                 GROUP BY category
+                 ORDER BY COUNT(*) DESC",
+            )?;
+            let rows = stmt.query_map(params![all_years as i32, year_filter], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+            })?;
+            for row in rows {
+                let (cat, cnt) = row?;
+                let secs_per_use = match cat.as_str() {
+                    "app" => 4,
+                    "clipboard" => 8,
+                    "snippet" => 12,
+                    "window" => 5,
+                    "calc" => 10,
+                    "port" => 15,
+                    "prompt" => 25,
+                    "script" => 15,
+                    "quicklink" => 6,
+                    _ => 3,
+                };
+                estimated_time_saved_secs += cnt * secs_per_use;
+                let pct = if total_actions > 0 {
+                    (cnt as f64 / total_actions as f64) * 100.0
+                } else {
+                    0.0
+                };
+                category_breakdown.push(CategoryStat {
+                    category: cat,
+                    count: cnt,
+                    percentage: (pct * 10.0).round() / 10.0,
+                });
+            }
+        }
+
+        // Top Apps
+        let mut top_apps = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT COALESCE(item_id, ''), COALESCE(MAX(item_title), item_id, 'App'), COUNT(*)
+                 FROM usage_events
+                 WHERE (?1 = 1 OR year = ?2) AND category = 'app' AND item_id IS NOT NULL
+                 GROUP BY item_id
+                 ORDER BY COUNT(*) DESC
+                 LIMIT 15",
+            )?;
+            let rows = stmt.query_map(params![all_years as i32, year_filter], |r| {
+                Ok(RankedStat {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    category: "app".into(),
+                    count: r.get::<_, i64>(2)? as u64,
+                })
+            })?;
+            for r in rows {
+                top_apps.push(r?);
+            }
+        }
+
+        // Top Items across all categories
+        let mut top_items = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT COALESCE(item_id, ''), COALESCE(MAX(item_title), item_id, ''), MAX(category), COUNT(*)
+                 FROM usage_events
+                 WHERE (?1 = 1 OR year = ?2) AND event_type != 'wake' AND item_id IS NOT NULL
+                 GROUP BY item_id
+                 ORDER BY COUNT(*) DESC
+                 LIMIT 15",
+            )?;
+            let rows = stmt.query_map(params![all_years as i32, year_filter], |r| {
+                Ok(RankedStat {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    category: r.get(2)?,
+                    count: r.get::<_, i64>(3)? as u64,
+                })
+            })?;
+            for r in rows {
+                top_items.push(r?);
+            }
+        }
+
+        // Top Aliases & Silent Snippet Keywords
+        let mut top_aliases = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT matched_alias, COALESCE(MAX(item_title), matched_alias), MAX(category), COUNT(*)
+                 FROM usage_events
+                 WHERE (?1 = 1 OR year = ?2) AND matched_alias IS NOT NULL AND matched_alias != ''
+                 GROUP BY matched_alias
+                 ORDER BY COUNT(*) DESC
+                 LIMIT 10",
+            )?;
+            let rows = stmt.query_map(params![all_years as i32, year_filter], |r| {
+                Ok(RankedStat {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    category: r.get(2)?,
+                    count: r.get::<_, i64>(3)? as u64,
+                })
+            })?;
+            for r in rows {
+                top_aliases.push(r?);
+            }
+        }
+
+        Ok(UsageStatsReport {
+            year,
+            available_years,
+            total_wakes,
+            total_actions,
+            active_days,
+            current_streak_days,
+            longest_streak_days: longest_streak,
+            peak_hour,
+            busiest_weekday,
+            hourly_distribution,
+            weekday_distribution,
+            monthly_activity,
+            daily_heatmap,
+            category_breakdown,
+            top_apps,
+            top_items,
+            top_aliases,
+            estimated_time_saved_secs,
+        })
+    }
+
+    pub fn export_usage_stats_json(
+        &self,
+        year: Option<i32>,
+        out_path: &Path,
+    ) -> Result<UsageStatsReport> {
+        let report = self.get_usage_stats(year)?;
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(&report)?;
+        std::fs::write(out_path, json)?;
+        Ok(report)
     }
 
     pub fn set_pinned_alias(&self, alias: &str, item_id: &str) -> Result<()> {
@@ -669,6 +1195,19 @@ impl StateDb {
                         )?;
                     }
                 }
+                "query_affinity_upsert" => {
+                    if let Ok(rec) = serde_json::from_str::<QueryAffinityRecord>(&op.payload_json) {
+                        conn.execute(
+                            "INSERT INTO query_affinity(query, item_id, count, last_used_ms, hlc)
+                             VALUES (?1, ?2, ?3, ?4, ?5)
+                             ON CONFLICT(query, item_id) DO UPDATE SET
+                               count = MAX(query_affinity.count, excluded.count),
+                               last_used_ms = MAX(query_affinity.last_used_ms, excluded.last_used_ms),
+                               hlc = CASE WHEN excluded.hlc > query_affinity.hlc THEN excluded.hlc ELSE query_affinity.hlc END",
+                            params![&rec.query, &rec.item_id, rec.count, rec.last_used_ms as i64, &op.hlc],
+                        )?;
+                    }
+                }
                 "alias_set" => {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&op.payload_json)
                         && let (Some(alias), Some(item_id)) =
@@ -891,5 +1430,58 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(base);
         let _ = std::fs::remove_dir_all(base2);
+    }
+
+    #[test]
+    fn usage_analytics_and_query_affinity_aggregate_for_wrapped() {
+        let base = std::env::temp_dir().join(format!("beck-stats-test-{}", uuid::Uuid::new_v4()));
+        let blobs = BlobStore::new(base.join("blobs")).unwrap();
+        let db = StateDb::open(&base.join("state.db"), blobs, "node-stats").unwrap();
+
+        db.record_usage_event(UsageEventInput {
+            event_type: "wake".into(),
+            category: "launcher".into(),
+            item_id: None,
+            item_title: None,
+            matched_alias: None,
+            query_len: 0,
+            frontmost_app: Some("Terminal".into()),
+            elapsed_ms: 0,
+        })
+        .unwrap();
+        for _ in 0..3 {
+            db.record_usage_event(UsageEventInput {
+                event_type: "launch_app".into(),
+                category: "app".into(),
+                item_id: Some("app:com.apple.Safari".into()),
+                item_title: Some("Safari".into()),
+                matched_alias: Some("sf".into()),
+                query_len: 2,
+                frontmost_app: Some("Terminal".into()),
+                elapsed_ms: 0,
+            })
+            .unwrap();
+            db.record_query_affinity("sf", "app:com.apple.Safari")
+                .unwrap();
+        }
+
+        let report = db.get_usage_stats(None).unwrap();
+        assert_eq!(report.total_wakes, 1);
+        assert_eq!(report.total_actions, 3);
+        assert_eq!(report.active_days, 1);
+        assert_eq!(report.top_apps[0].title, "Safari");
+        assert_eq!(report.top_apps[0].count, 3);
+        assert_eq!(report.top_aliases[0].id, "sf");
+        assert!(report.estimated_time_saved_secs >= 12);
+
+        let affinities = db.load_all_query_affinity().unwrap();
+        assert_eq!(
+            affinities
+                .get(&("sf".into(), "app:com.apple.Safari".into()))
+                .unwrap()
+                .count,
+            3
+        );
+        let _ = std::fs::remove_dir_all(base);
     }
 }
