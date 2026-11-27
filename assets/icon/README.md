@@ -4,14 +4,14 @@ Parametric vector source and reproducible generator for the `beck` macOS app ico
 
 ## Design
 
-Built in the shared family language of `kip`, `hark`, `gaze`, `zoet`, and `quiet`:
+Built in the shared family language of `kip`, `hark`, `gaze`, `zoet`, and `quiet`, lifted to a brighter anodized slate tone:
 
-- **Plate**: 824×824 superellipse (`n = 5`) on a 1024×1024 canvas (100 px macOS safe margin), solid obsidian `#141416`.
-- **Mark**: A single horizontal command bar (`4:3`, the landscape counterpart to `quiet`'s `3:4` page) cleanly cleaved by a right-pointing prompt chevron (`>`) at the golden-ratio area split (`1 - 1/φ : 1/φ`), canted `-8°` into two interlocking machined slabs — leading trigger wedge and command body.
+- **Plate**: 824×824 superellipse (`n = 5`) on a 1024×1024 canvas (100 px macOS safe margin), anodized **Horizon Slate** radial gradient (`#566E8C → #3E526A → #2D3D52`) with a subtle inner top-light rim highlight.
+- **Mark**: A single ultra-slender calligraphic beckoning arc (`一撇 ⌄ 上挑`) sweeping smoothly into a suspended fingertip dot along its upward tangent — embodying *at one's beck and call* with restrained Quiet Precision.
 - **Optical variants**:
-  - `appicon.svg` (`> 32 px`): warm-silver linear gradients with top-left lighting (`#FFFFFF → #EFECE5` / `#FFFFFF → #B0ABA1`) and a soft lift drop shadow.
-  - `appicon-flat.svg` (`24–32 px`): flat `#FAF9F6` with a wider `58 px` prompt chevron slit for small-size legibility.
-  - `appicon-small.svg` (`16 px`): upright, slightly bolder (`1.06×`) flat `#FAF9F6` bar with an `82 px` chevron slit for crisp rendering on a 16×16 pixel grid.
+  - `appicon.svg` (`> 32 px`): luminous porcelain-silver linear gradients (`#FFFFFF → #E8EDF4` arc, `#FFFFFF → #FAFBFD` fingertip dot) with subtle calligraphic taper (`22–38–26 px`) and a soft lift drop shadow.
+  - `appicon-flat.svg` (`24–32 px`): flat `#FAF9F6` glyph on solid `#3E526A` with `1.5×` optical stroke weight for crisp small-size legibility.
+  - `appicon-small.svg` (`16 px`): flat `#FAF9F6` glyph on `#3E526A` with `1.92×` optical stroke weight and an extra tangent air gap before the fingertip dot so the curve and dot stay cleanly separated on a 16×16 pixel grid.
 
 ## Regenerating
 

@@ -3,13 +3,13 @@
  *
  * Shared family language with kip, hark, gaze, zoet, and quiet:
  *   - macOS body: 824x824 superellipse (n=5) on a 1024 canvas, 100 px safe margin
- *   - one monochrome glyph on obsidian #141416, nothing else on the plate
- *   - golden-ratio (phi) proportions, -8 deg counter-clockwise cant, top-left lighting
- *   - machined warm-silver metal variant for > 32 px, flat #FAF9F6 at 32 px, simplified upright at 16 px
+ *   - one monochrome luminous glyph, nothing else on the plate
+ *   - top-left studio lighting, soft lift shadow, and optical 3-tier sizing (>32, 32, 16 px)
  *
- * Glyph: a horizontal command bar (4:3, mirroring quiet's 3:4 page) cleanly cleaved
- * by a right-pointing prompt chevron (>) at the golden-ratio area split into two
- * interlocking machined slabs (leading trigger wedge + command body).
+ * Distinct beck identity:
+ *   - Plate: brighter anodized Horizon Slate (#566E8C -> #3E526A -> #2D3D52) with whisper rim highlight
+ *   - Glyph: a single ultra-slender calligraphic beckoning arc (一撇 ⌄ 上挑) flowing
+ *     effortlessly into a suspended fingertip dot — embodying "at one's beck and call".
  *
  * Usage:
  *   node assets/icon/generate.mjs             # generate SVGs + render src-tauri/icons assets
@@ -25,30 +25,27 @@ import { fileURLToPath } from "node:url";
 const C = 512; // canvas center
 const PLATE_A = 412; // superellipse half-size => 100 px safe margin
 const PLATE_N = 5;
-const PLATE_FILL = "#141416";
-const PAPER = "#FAF9F6";
-const PHI = (1 + Math.sqrt(5)) / 2;
 
-const BAR_W = 516; // horizontal command bar width (4:3 counterpart to quiet's 3:4 page)
-const BAR_H = 388; // horizontal command bar height
-const SPLIT_FRAC = 1 - 1 / PHI; // golden-ratio area split (0.382 : 0.618)
-const NOTCH_DEPTH = 162; // chevron horizontal reach from top/bottom cut to apex
-const GAP_LARGE = 48; // crisp obsidian prompt chevron slit for > 32 px metal icon
-const GAP_FLAT = 58; // wider slit for 24/32 px flat icon so the chevron stays sharp
-const TILT_DEG = -8; // counter-clockwise cant, matching hark, gaze, zoet, and quiet
+// Brighter anodized Horizon Slate plate (lifted from family obsidian #141416)
+const PLATE_TOP = "#566E8C";
+const PLATE_MID = "#3E526A";
+const PLATE_BOT = "#2D3D52";
+const GLYPH_FLAT = "#FAF9F6";
 
-const FILLET_OUTER = 28; // outer command bar corners
-const FILLET_CUT = 20; // convex shoulders along the chevron cut
-const FILLET_TIP = 22; // leading chevron tip of the trigger wedge
-const FILLET_INNER = 16; // concave V-pocket inside the command body
+// Optical centering offset for the beckoning arc + fingertip dot
+const OPTICAL_X = 8;
+const OPTICAL_Y = 34;
 
-// 16 px variant: upright, slightly bolder scale and wider chevron slit for pixel-grid clarity
-const SMALL_SCALE = 1.06;
-const SMALL_GAP = 82;
-const SMALL_FILLET_OUTER = 24;
-const SMALL_FILLET_CUT = 16;
-const SMALL_FILLET_TIP = 18;
-const SMALL_FILLET_INNER = 14;
+// Slender calligraphic stroke widths at 1024 canvas (delicate entry -> poised nadir -> lifted tip)
+const STROKE_BASE = 22;
+const STROKE_SWELL = 16;
+const STROKE_TIP_BIAS = 4;
+const DOT_RADIUS = 33;
+
+// Small-size optical thickening so the slender line stays razor-crisp on 32 px and 16 px grids
+const FLAT_SCALE_W = 1.5;
+const SMALL_SCALE_W = 1.92;
+const SMALL_DOT_PUSH = 18; // extra tangent gap at 16 px so the dot never kisses the flick tip
 // ---------------------------------------------------------------------------
 
 const iconDir = dirname(fileURLToPath(import.meta.url));
@@ -57,7 +54,6 @@ const tauriIconsDir = join(repoRoot, "src-tauri", "icons");
 const svgOnly = process.argv.includes("--svg-only");
 
 const fmt = (n) => n.toFixed(2);
-const pt = ([x, y]) => `${fmt(x)} ${fmt(y)}`;
 
 /** macOS body: 824x824 superellipse (n=5) centered on the canvas, 100 px safe margin. */
 function squircle(steps = 720, digits = 2) {
@@ -73,169 +69,145 @@ function squircle(steps = 720, digits = 2) {
   return `M${pts.join("L")}Z`;
 }
 
-/** Rotates polygon vertices clockwise in SVG Y-down coordinates around (cx, cy). */
-function rotatePoints(pts, deg, cx = C, cy = C) {
-  if (deg === 0) return pts;
-  const rad = (deg * Math.PI) / 180;
-  const cs = Math.cos(rad);
-  const sn = Math.sin(rad);
-  return pts.map(([x, y]) => [
-    cx + (x - cx) * cs - (y - cy) * sn,
-    cy + (x - cx) * sn + (y - cy) * cs,
-  ]);
+function cubicPt(p0, p1, p2, p3, t) {
+  const u = 1 - t;
+  return [
+    u ** 3 * p0[0] + 3 * u ** 2 * t * p1[0] + 3 * u * t ** 2 * p2[0] + t ** 3 * p3[0],
+    u ** 3 * p0[1] + 3 * u ** 2 * t * p1[1] + 3 * u * t ** 2 * p2[1] + t ** 3 * p3[1],
+  ];
+}
+
+function cubicDeriv(p0, p1, p2, p3, t) {
+  const u = 1 - t;
+  return [
+    3 * u ** 2 * (p1[0] - p0[0]) + 6 * u * t * (p2[0] - p1[0]) + 3 * t ** 2 * (p3[0] - p2[0]),
+    3 * u ** 2 * (p1[1] - p0[1]) + 6 * u * t * (p2[1] - p1[1]) + 3 * t ** 2 * (p3[1] - p2[1]),
+  ];
 }
 
 /**
- * Rounds every corner (convex or concave) of a clockwise polygon with true
- * circular SVG elliptical arcs using per-vertex radii, clamping safely on short edges.
+ * Expands a multi-segment cubic Bezier centerline into a smooth closed polygon
+ * with subtle calligraphic taper and explicit outward semicircular end caps.
  */
-function filletedPolygon(pts, radii) {
-  const n = pts.length;
-  const dist = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
-  const unit = (from, to) => {
-    const d = dist(from, to);
-    return [(to[0] - from[0]) / d, (to[1] - from[1]) / d, d];
+function taperedStrokePath(segments, widthFn, stepsPerSeg = 72) {
+  const samples = [];
+  const totalSegs = segments.length;
+  for (let s = 0; s < totalSegs; s++) {
+    const [p0, p1, p2, p3] = segments[s];
+    const startI = s === 0 ? 0 : 1;
+    for (let i = startI; i <= stepsPerSeg; i++) {
+      const localT = i / stepsPerSeg;
+      const globalT = (s + localT) / totalSegs;
+      const p = cubicPt(p0, p1, p2, p3, localT);
+      const d = cubicDeriv(p0, p1, p2, p3, localT);
+      const len = Math.hypot(d[0], d[1]) || 1;
+      const nx = -d[1] / len;
+      const ny = d[0] / len;
+      const r = widthFn(globalT) / 2;
+      samples.push({ p, n: [nx, ny], r });
+    }
+  }
+
+  const left = samples.map(({ p, n, r }) => [p[0] + n[0] * r, p[1] + n[1] * r]);
+  const right = samples.map(({ p, n, r }) => [p[0] - n[0] * r, p[1] - n[1] * r]);
+
+  const capArc = (center, startAngle, endAngle, r, steps = 18) => {
+    const pts = [];
+    for (let i = 1; i < steps; i++) {
+      const a = startAngle + ((endAngle - startAngle) * i) / steps;
+      pts.push([center[0] + Math.cos(a) * r, center[1] + Math.sin(a) * r]);
+    }
+    return pts;
   };
 
-  const corners = [];
-  for (let i = 0; i < n; i++) {
-    const prev = pts[(i + n - 1) % n];
-    const curr = pts[i];
-    const next = pts[(i + 1) % n];
-    const [u1x, u1y, d1] = unit(curr, prev);
-    const [u2x, u2y, d2] = unit(curr, next);
-    const cosTheta = Math.max(-1, Math.min(1, u1x * u2x + u1y * u2y));
-    const halfTheta = Math.acos(cosTheta) / 2;
-    const tanHalf = Math.tan(halfTheta);
-    // In SVG Y-down coordinates for a clockwise polygon, cross < 0 is convex and cross > 0 is concave.
-    const cross = u1x * u2y - u1y * u2x;
-    const maxTangent = Math.min(d1, d2) * 0.44;
-    const tangent = Math.min(radii[i] / tanHalf, maxTangent);
-    const actualR = tangent * tanHalf;
-    const sweep = cross < 0 ? 1 : 0;
-    corners.push({
-      p1: [curr[0] + u1x * tangent, curr[1] + u1y * tangent],
-      p2: [curr[0] + u2x * tangent, curr[1] + u2y * tangent],
-      r: actualR,
-      sweep,
-    });
-  }
+  const last = samples[samples.length - 1];
+  const endLeftA = Math.atan2(last.n[1], last.n[0]);
+  const endCap = capArc(last.p, endLeftA, endLeftA - Math.PI, last.r, 18);
 
-  let d = `M${pt(corners[0].p1)}`;
-  for (let i = 0; i < n; i++) {
-    const c = corners[i];
-    const next = corners[(i + 1) % n];
-    d += `A${fmt(c.r)} ${fmt(c.r)} 0 0 ${c.sweep} ${pt(c.p2)}L${pt(next.p1)}`;
-  }
-  return `${d}Z`;
+  const first = samples[0];
+  const startRightA = Math.atan2(-first.n[1], -first.n[0]);
+  const startCap = capArc(first.p, startRightA, startRightA - Math.PI, first.r, 18);
+
+  const ring = [...left, ...endCap, ...right.slice().reverse(), ...startCap];
+  return `M${ring.map(([x, y]) => `${fmt(x)} ${fmt(y)}`).join("L")}Z`;
 }
 
-function buildCommandBar({ w, h, notchDepth, gap, tilt, rOuter, rCut, rTip, rInner }) {
-  const x0 = C - w / 2;
-  const x1 = C + w / 2;
-  const y0 = C - h / 2;
-  const y1 = C + h / 2;
-
-  // Mean X of the V-cut sits at SPLIT_FRAC so slab areas divide cleanly by phi.
-  const xMean = x0 + w * SPLIT_FRAC;
-  const xEdge = xMean - notchDepth / 2;
-  const xTip = xMean + notchDepth / 2;
-
-  // Horizontal half-shift yielding exact perpendicular slit width `gap`.
-  const dx = xTip - xEdge;
-  const dy = C - y0;
-  const shiftX = (gap / 2) / (dy / Math.hypot(dx, dy));
-
-  const triggerPts = rotatePoints(
-    [
-      [x0, y0],
-      [xEdge - shiftX, y0],
-      [xTip - shiftX, C],
-      [xEdge - shiftX, y1],
-      [x0, y1],
-    ],
-    tilt,
+function buildBeckon({ scaleW = 1, dotPush = 0 } = {}) {
+  const shift = ([x, y]) => [x + OPTICAL_X, y + OPTICAL_Y];
+  const segs = [
+    [shift([254, 468]), shift([312, 530]), shift([366, 622]), shift([436, 632])],
+    [shift([436, 632]), shift([514, 644]), shift([596, 522]), shift([668, 392])],
+  ];
+  const arc = taperedStrokePath(
+    segs,
+    (t) => (STROKE_BASE + STROKE_SWELL * Math.sin(Math.PI * t) + STROKE_TIP_BIAS * t) * scaleW,
   );
 
-  const bodyPts = rotatePoints(
-    [
-      [xEdge + shiftX, y0],
-      [x1, y0],
-      [x1, y1],
-      [xEdge + shiftX, y1],
-      [xTip + shiftX, C],
-    ],
-    tilt,
-  );
+  // Align fingertip dot along the upward flick tangent
+  const tip = shift([668, 392]);
+  const baseDot = shift([718, 304]);
+  const vx = baseDot[0] - tip[0];
+  const vy = baseDot[1] - tip[1];
+  const vLen = Math.hypot(vx, vy) || 1;
+  const dot = [
+    baseDot[0] + (vx / vLen) * dotPush,
+    baseDot[1] + (vy / vLen) * dotPush,
+    DOT_RADIUS * Math.sqrt(scaleW),
+  ];
 
-  return {
-    trigger: filletedPolygon(triggerPts, [rOuter, rCut, rTip, rCut, rOuter]),
-    body: filletedPolygon(bodyPts, [rCut, rOuter, rOuter, rCut, rInner]),
-  };
+  return { arc, dot };
 }
 
 const SQ = squircle(720, 2);
-const wrapSvg = (body) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+const large = buildBeckon({ scaleW: 1 });
+const flat = buildBeckon({ scaleW: FLAT_SCALE_W });
+const small = buildBeckon({ scaleW: SMALL_SCALE_W, dotPush: SMALL_DOT_PUSH });
+
+const metalSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <!-- Generated by assets/icon/generate.mjs; edit the script, not this file. -->
-  <path d="${SQ}" fill="${PLATE_FILL}"/>
-${body}
+  <defs>
+    <radialGradient id="plate" cx="0.30" cy="0.16" r="0.95">
+      <stop offset="0%" stop-color="${PLATE_TOP}"/>
+      <stop offset="52%" stop-color="${PLATE_MID}"/>
+      <stop offset="100%" stop-color="${PLATE_BOT}"/>
+    </radialGradient>
+    <linearGradient id="arc-grad" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E8EDF4"/>
+    </linearGradient>
+    <linearGradient id="dot-grad" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#FAFBFD"/>
+    </linearGradient>
+    <filter id="lift" x="-25%" y="-25%" width="150%" height="160%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000" flood-opacity="0.36"/>
+    </filter>
+    <clipPath id="plate-clip"><path d="${SQ}"/></clipPath>
+  </defs>
+  <path d="${SQ}" fill="url(#plate)"/>
+  <path d="${SQ}" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="3" clip-path="url(#plate-clip)"/>
+  <g filter="url(#lift)">
+    <path d="${large.arc}" fill="url(#arc-grad)"/>
+    <circle cx="${fmt(large.dot[0])}" cy="${fmt(large.dot[1])}" r="${fmt(large.dot[2])}" fill="url(#dot-grad)"/>
+  </g>
 </svg>
 `;
 
-const large = buildCommandBar({
-  w: BAR_W,
-  h: BAR_H,
-  notchDepth: NOTCH_DEPTH,
-  gap: GAP_LARGE,
-  tilt: TILT_DEG,
-  rOuter: FILLET_OUTER,
-  rCut: FILLET_CUT,
-  rTip: FILLET_TIP,
-  rInner: FILLET_INNER,
-});
+const flatSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Generated by assets/icon/generate.mjs; edit the script, not this file. -->
+  <path d="${SQ}" fill="${PLATE_MID}"/>
+  <path d="${flat.arc}" fill="${GLYPH_FLAT}"/>
+  <circle cx="${fmt(flat.dot[0])}" cy="${fmt(flat.dot[1])}" r="${fmt(flat.dot[2])}" fill="${GLYPH_FLAT}"/>
+</svg>
+`;
 
-const flat = buildCommandBar({
-  w: BAR_W,
-  h: BAR_H,
-  notchDepth: NOTCH_DEPTH,
-  gap: GAP_FLAT,
-  tilt: TILT_DEG,
-  rOuter: FILLET_OUTER,
-  rCut: FILLET_CUT,
-  rTip: FILLET_TIP,
-  rInner: FILLET_INNER,
-});
-
-const small = buildCommandBar({
-  w: Math.round(BAR_W * SMALL_SCALE),
-  h: Math.round(BAR_H * SMALL_SCALE),
-  notchDepth: Math.round(NOTCH_DEPTH * SMALL_SCALE),
-  gap: SMALL_GAP,
-  tilt: 0,
-  rOuter: SMALL_FILLET_OUTER,
-  rCut: SMALL_FILLET_CUT,
-  rTip: SMALL_FILLET_TIP,
-  rInner: SMALL_FILLET_INNER,
-});
-
-const metalSvg = wrapSvg(`  <defs>
-    <linearGradient id="slab-0" x1="0.15" y1="0" x2="0.85" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#B0ABA1"/></linearGradient>
-    <linearGradient id="slab-1" x1="0.15" y1="0" x2="0.85" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#EFECE5"/></linearGradient>
-    <filter id="lift" x="-25%" y="-25%" width="150%" height="160%">
-      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#000" flood-opacity="0.65"/>
-    </filter>
-  </defs>
-  <g filter="url(#lift)">
-    <path d="${large.trigger}" fill="url(#slab-1)"/>
-    <path d="${large.body}" fill="url(#slab-0)"/>
-  </g>`);
-
-const flatSvg = wrapSvg(`  <path d="${flat.trigger}" fill="${PAPER}"/>
-  <path d="${flat.body}" fill="${PAPER}"/>`);
-
-const smallSvg = wrapSvg(`  <path d="${small.trigger}" fill="${PAPER}"/>
-  <path d="${small.body}" fill="${PAPER}"/>`);
+const smallSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Generated by assets/icon/generate.mjs; edit the script, not this file. -->
+  <path d="${SQ}" fill="${PLATE_MID}"/>
+  <path d="${small.arc}" fill="${GLYPH_FLAT}"/>
+  <circle cx="${fmt(small.dot[0])}" cy="${fmt(small.dot[1])}" r="${fmt(small.dot[2])}" fill="${GLYPH_FLAT}"/>
+</svg>
+`;
 
 mkdirSync(iconDir, { recursive: true });
 
