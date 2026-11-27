@@ -233,15 +233,28 @@ impl BeckDaemon {
 
     /// Starts background watchers, clipboard monitor, app discovery, Git debouncer, and CGEventTap.
     pub fn start_background_services(self: &Arc<Self>, app_handle: AppHandle) {
-        // 1. Async initial application discovery (populates bilingual + icon cache without delaying startup)
+        // 1. Two-phase Spotlight + directory application discovery:
+        //    Phase 1 (~20ms): index all apps immediately and notify UI.
+        //    Phase 2 (~150ms): rasterize crisp 64x64 Retina PNG icons and notify UI again.
         {
             let d = Arc::clone(self);
+            let handle = app_handle.clone();
             std::thread::Builder::new()
                 .name("beck-app-discovery".into())
                 .spawn(move || {
-                    if let Ok(found) = d.platform.discover_applications(&d.paths.icons_cache_dir()) {
-                        *d.apps.write() = found;
+                    let icon_dir = d.paths.icons_cache_dir();
+                    if let Ok(mut found) =
+                        beck_platform::apps::discover_applications_fast(&icon_dir)
+                    {
+                        *d.apps.write() = found.clone();
                         d.rebuild_catalog();
+                        let _ = handle.emit("beck:catalog-updated", ());
+
+                        if beck_platform::apps::populate_app_icons(&mut found, &icon_dir) {
+                            *d.apps.write() = found;
+                            d.rebuild_catalog();
+                            let _ = handle.emit("beck:catalog-updated", ());
+                        }
                     }
                 })
                 .ok();
@@ -250,10 +263,18 @@ impl BeckDaemon {
         // 2. FSEvents watcher on /Applications to auto-refresh app index
         {
             let d = Arc::clone(self);
+            let handle = app_handle.clone();
             if let Ok(watcher) = AppDirectoryWatcher::start(move || {
-                if let Ok(found) = d.platform.discover_applications(&d.paths.icons_cache_dir()) {
-                    *d.apps.write() = found;
+                let icon_dir = d.paths.icons_cache_dir();
+                if let Ok(mut found) = beck_platform::apps::discover_applications_fast(&icon_dir) {
+                    *d.apps.write() = found.clone();
                     d.rebuild_catalog();
+                    let _ = handle.emit("beck:catalog-updated", ());
+                    if beck_platform::apps::populate_app_icons(&mut found, &icon_dir) {
+                        *d.apps.write() = found;
+                        d.rebuild_catalog();
+                        let _ = handle.emit("beck:catalog-updated", ());
+                    }
                 }
             }) {
                 *self._app_watcher.lock() = Some(watcher);
@@ -529,7 +550,8 @@ impl BeckDaemon {
     }
 
     pub fn show_panel(self: &Arc<Self>, app_handle: &AppHandle) {
-        // Harvest frontmost context immediately before showing panel (<1ms AX path)
+        // Remember previously focused app & harvest context BEFORE activating beck
+        beck_platform::panel::remember_previous_frontmost_app();
         let ctx = self.platform.harvest_context();
         let has_selection = ctx
             .selected_text
@@ -567,6 +589,7 @@ impl BeckDaemon {
                         );
                         beck_platform::panel::show_panel_non_activating(ns_win);
                     }
+                    let _ = win.set_focus();
                 } else {
                     let _ = win.show();
                     let _ = win.set_focus();
@@ -766,6 +789,7 @@ impl BeckDaemon {
             }
             CatalogPayload::Window(action) => {
                 self.hide_panel(app_handle);
+                std::thread::sleep(std::time::Duration::from_millis(45));
                 self.platform.tile_frontmost_window(action)?;
                 Ok(ExecuteResponse::Done {
                     hide_panel: true,
@@ -832,6 +856,7 @@ impl BeckDaemon {
                 if secondary {
                     self.platform.write_clipboard_text(&rendered.text)?;
                 } else {
+                    std::thread::sleep(std::time::Duration::from_millis(45));
                     self.platform
                         .inject_text_at_cursor(&rendered.text, rendered.cursor_left_steps)?;
                 }

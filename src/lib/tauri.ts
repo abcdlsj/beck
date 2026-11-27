@@ -14,6 +14,11 @@ import type {
 
 export function assetUrl(path: string | null): string | null {
   if (!path) return null;
+  const slash = path.lastIndexOf('/');
+  const filename = slash >= 0 ? path.slice(slash + 1) : path;
+  if (filename.endsWith('.png') && path.includes('/beck/icons/')) {
+    return `beckicon://localhost/${encodeURIComponent(filename)}`;
+  }
   try {
     return convertFileSrc(path);
   } catch {
@@ -92,4 +97,8 @@ export function onStream(cb: (ev: StreamEvent) => void): Promise<UnlistenFn> {
 
 export function onFeedback(cb: (ev: FooterFeedbackEvent) => void): Promise<UnlistenFn> {
   return listen<FooterFeedbackEvent>('beck:feedback', (ev) => cb(ev.payload));
+}
+
+export function onCatalogUpdated(cb: () => void): Promise<UnlistenFn> {
+  return listen('beck:catalog-updated', () => cb());
 }

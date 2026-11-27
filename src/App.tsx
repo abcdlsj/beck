@@ -6,7 +6,7 @@ import {
   onCleanup,
   onMount,
 } from 'solid-js';
-import { api, onFeedback, onStream, onWake } from './lib/tauri';
+import { api, onCatalogUpdated, onFeedback, onStream, onWake } from './lib/tauri';
 import type {
   CalcResult,
   ExecuteResponse,
@@ -540,10 +540,16 @@ export default function App() {
     // Hard anti-WebView lock: disable browser default context menu
     const preventContext = (e: MouseEvent) => e.preventDefault();
     const clearMeta = () => setCmdHeld(false);
+    const focusInputNow = () => {
+      if (!popoverOpen() && mode() !== 'slots') {
+        headerInputEl?.focus();
+      }
+    };
     window.addEventListener('contextmenu', preventContext);
     window.addEventListener('keydown', handleGlobalKeyDown);
     window.addEventListener('keyup', handleGlobalKeyUp);
     window.addEventListener('blur', clearMeta);
+    window.addEventListener('focus', focusInputNow);
 
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     let themePref = 'system';
@@ -566,11 +572,19 @@ export default function App() {
         const initial = `${payload.prebuffered}${extra}`;
         setRootQuery(initial);
         void runRootQuery(initial);
-        queueMicrotask(() => {
+        const focusAndPlace = () => {
           headerInputEl?.focus();
           headerInputEl?.setSelectionRange(initial.length, initial.length);
-        });
+        };
+        queueMicrotask(focusAndPlace);
+        requestAnimationFrame(focusAndPlace);
       });
+    });
+
+    const unCatalog = await onCatalogUpdated(() => {
+      if (mode() === 'root') {
+        void runRootQuery(rootQuery());
+      }
     });
 
     const unStream = await onStream((ev) => {
@@ -635,10 +649,12 @@ export default function App() {
       window.removeEventListener('keydown', handleGlobalKeyDown);
       window.removeEventListener('keyup', handleGlobalKeyUp);
       window.removeEventListener('blur', clearMeta);
+      window.removeEventListener('focus', focusInputNow);
       mediaQuery.removeEventListener('change', onThemeMedia);
       window.clearInterval(elapsedInterval);
       window.clearTimeout(feedbackTimer);
       unWake();
+      unCatalog();
       unStream();
       unFeedback();
     });

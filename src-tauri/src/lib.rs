@@ -62,6 +62,7 @@ fn execute_calc_action(
 ) -> Result<String, String> {
     if inject {
         daemon.hide_panel(&app);
+        std::thread::sleep(std::time::Duration::from_millis(45));
         daemon
             .platform
             .inject_text_at_cursor(&value, 0)
@@ -167,6 +168,7 @@ fn execute_split_item(
                     .map_err(|e| e.to_string())?;
                 Ok("Copied".into())
             } else {
+                std::thread::sleep(std::time::Duration::from_millis(45));
                 daemon
                     .platform
                     .inject_text_at_cursor(&text, 0)
@@ -501,6 +503,7 @@ fn stream_finish_action(
 ) -> Result<String, String> {
     daemon.hide_panel(&app);
     if replace_selection {
+        std::thread::sleep(std::time::Duration::from_millis(45));
         daemon
             .platform
             .replace_selection(&text)
@@ -583,9 +586,37 @@ pub fn run() {
     let daemon = BeckDaemon::init().expect("failed to initialize beck daemon");
     let daemon_setup = Arc::clone(&daemon);
     let daemon_events = Arc::clone(&daemon);
+    let icons_dir = daemon.paths.icons_cache_dir();
 
     let app = tauri::Builder::default()
         .manage(daemon)
+        .register_uri_scheme_protocol("beckicon", move |_ctx, req| {
+            let file_name = req
+                .uri()
+                .path()
+                .trim_start_matches('/')
+                .to_string();
+            let valid = !file_name.is_empty()
+                && file_name.ends_with(".png")
+                && file_name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b'-');
+            if valid {
+                let path = icons_dir.join(&file_name);
+                if let Ok(bytes) = std::fs::read(&path) {
+                    return tauri::http::Response::builder()
+                        .status(200)
+                        .header("Content-Type", "image/png")
+                        .header("Cache-Control", "public, max-age=31536000")
+                        .body(bytes)
+                        .unwrap();
+                }
+            }
+            tauri::http::Response::builder()
+                .status(404)
+                .body(Vec::new())
+                .unwrap()
+        })
         .setup(move |app| {
             // Hide dock icon (LSUIElement accessory app) so panel never switches Spaces
             #[cfg(target_os = "macos")]

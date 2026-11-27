@@ -14,15 +14,40 @@ mod mac {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     use objc2_app_kit::{
-        NSColor, NSEvent, NSScreen, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-        NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowCollectionBehavior,
-        NSWindowStyleMask,
+        NSApplication, NSApplicationActivationOptions, NSColor, NSEvent, NSRunningApplication,
+        NSScreen, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+        NSVisualEffectView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
     };
     use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
+    use std::sync::atomic::{AtomicI32, Ordering};
 
-    /// Configures a Tauri NSWindow as a non-activating floating panel with:
-    /// - FullScreenAuxiliary + CanJoinAllSpaces (never triggers macOS Space swipe)
-    /// - NonactivatingPanel style mask (underlying app retains focus for seamless injection)
+    /// Remembers the frontmost application PID right before beck activates so focus restores cleanly.
+    static PREVIOUS_APP_PID: AtomicI32 = AtomicI32::new(0);
+
+    pub fn remember_previous_frontmost_app() {
+        let my_pid = std::process::id() as i32;
+        if let Some(app) = NSWorkspace::sharedWorkspace().frontmostApplication() {
+            let pid = app.processIdentifier();
+            if pid > 0 && pid != my_pid {
+                PREVIOUS_APP_PID.store(pid, Ordering::SeqCst);
+            }
+        }
+    }
+
+    pub fn restore_previous_frontmost_app() {
+        let pid = PREVIOUS_APP_PID.load(Ordering::SeqCst);
+        if pid > 0
+            && let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        {
+            #[allow(deprecated)]
+            let opts = NSApplicationActivationOptions::ActivateIgnoringOtherApps;
+            let _ = app.activateWithOptions(opts);
+        }
+    }
+
+    /// Configures a Tauri NSWindow as a floating Accessory panel with:
+    /// - FullScreenAuxiliary + CanJoinAllSpaces (never triggers macOS Space swipe even in fullscreen)
+    /// - Instant keyboard focus acceptance on wake & seamless previous-app restoration on hide
     /// - Native HudWindow / Popover vibrancy with 12px rounded corners
     ///
     /// # Safety
@@ -36,9 +61,8 @@ mod mac {
         }
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
 
-        // Apply non-activating borderless floating behavior
+        // Keep standard borderless full-size content mask so NSWindow accepts key focus cleanly
         let mut mask = win.styleMask();
-        mask |= NSWindowStyleMask::NonactivatingPanel;
         mask |= NSWindowStyleMask::FullSizeContentView;
         win.setStyleMask(mask);
 
@@ -74,7 +98,6 @@ mod mac {
             );
             effect_view.setWantsLayer(true);
 
-            // Configure 12px rounded corner mask on CALayer
             let _: () = unsafe {
                 let layer: *mut AnyObject = msg_send![&*effect_view, layer];
                 if !layer.is_null() {
@@ -83,7 +106,6 @@ mod mac {
                 }
             };
 
-            // Position vibrancy below WKWebView subviews
             let subviews = content_view.subviews();
             if let Some(first) = subviews.iter().next() {
                 content_view.addSubview_positioned_relativeTo(
@@ -141,7 +163,6 @@ mod mac {
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
         let clamped_h = height.clamp(82.0, PANEL_MAX_HEIGHT);
 
-        // Pick screen containing current mouse cursor (falls back to mainScreen)
         let mouse = NSEvent::mouseLocation();
         let screens = NSScreen::screens(mtm);
         let screen = screens
@@ -161,8 +182,6 @@ mod mac {
 
         let f = screen.frame();
         let x = f.origin.x + ((f.size.width - PANEL_WIDTH) * 0.5).round();
-        // Cocoa coordinates have origin at bottom-left:
-        // top edge at 22% from top = f.origin.y + f.size.height * (1 - 0.22)
         let top_y = f.origin.y + (f.size.height * (1.0 - PANEL_TOP_ANCHOR_RATIO)).round();
         let origin_y = top_y - clamped_h;
 
@@ -173,7 +192,8 @@ mod mac {
         win.setFrame_display(rect, true);
     }
 
-    /// Shows the panel front-most without activating/stealing focus from the underlying app.
+    /// Shows the panel front-most and transfers keyboard focus directly to it (without switching
+    /// Spaces, because beck runs with `ActivationPolicy::Accessory` + `FullScreenAuxiliary`).
     ///
     /// # Safety
     /// Must be called on the main thread with a valid `NSWindow*`.
@@ -181,12 +201,17 @@ mod mac {
         if ns_window_ptr.is_null() {
             return;
         }
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let app = NSApplication::sharedApplication(mtm);
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
         win.makeKeyAndOrderFront(None);
         win.orderFrontRegardless();
     }
 
-    /// Hides the panel immediately without destroying the WebView instance.
+    /// Hides the panel without destroying the WebView and restores focus to the previous app.
     ///
     /// # Safety
     /// Must be called on the main thread with a valid `NSWindow*`.
@@ -196,7 +221,13 @@ mod mac {
         }
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
         win.orderOut(None);
+        restore_previous_frontmost_app();
     }
+}
+
+pub fn remember_previous_frontmost_app() {
+    #[cfg(target_os = "macos")]
+    mac::remember_previous_frontmost_app();
 }
 
 /// # Safety

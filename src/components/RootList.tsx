@@ -1,7 +1,22 @@
-import { For, Show, createEffect } from 'solid-js';
+import { For, Show, createEffect, createSignal } from 'solid-js';
 import type { CalcResult, FallbackRow, ProjectedItem } from '../types/ipc';
 import { assetUrl } from '../lib/tauri';
 import { ArrowRightIcon, KindIcon } from './Icons';
+
+function AppIconImg(props: { src: string; kind: ProjectedItem['kind'] }) {
+  const [failed, setFailed] = createSignal(false);
+  return (
+    <Show when={!failed()} fallback={<KindIcon kind={props.kind} />}>
+      <img
+        class="row-app-icon"
+        src={props.src}
+        alt=""
+        draggable={false}
+        onError={() => setFailed(true)}
+      />
+    </Show>
+  );
+}
 
 interface RootListProps {
   calc: CalcResult | null;
@@ -94,7 +109,7 @@ export function RootList(props: RootListProps) {
                     </Show>
                   }
                 >
-                  {(src) => <img class="row-app-icon" src={src()} alt="" draggable={false} />}
+                  {(src) => <AppIconImg src={src()} kind={item.kind} />}
                 </Show>
               </div>
 
