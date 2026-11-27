@@ -11,3 +11,8 @@ src-tauri/gen
 *.swo
 .vscode/
 .idea/
+
+# Local private docs
+REALESE.loca.md
+*.loca.md
+*.local.md
