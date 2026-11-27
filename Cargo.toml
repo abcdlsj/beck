@@ -1,0 +1,104 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/beck-core",
+    "crates/beck-platform",
+    "crates/beck-sync",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["beck contributors"]
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+blake3 = "1.8"
+rusqlite = { version = "0.35", features = ["bundled", "modern_sqlite"] }
+nucleo-matcher = "0.3"
+notify = "8"
+parking_lot = "0.12"
+uuid = { version = "1", features = ["v4", "v7"] }
+base64 = "0.22"
+url = "2"
+percent-encoding = "2"
+sha2 = "0.10"
+md-5 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+futures-util = "0.3"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+rand = "0.8"
+plist = "1"
+libc = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }
+pinyin = "0.10"
+
+# macOS native crates
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = [
+    "NSArray",
+    "NSBundle",
+    "NSData",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSGeometry",
+    "NSObject",
+    "NSString",
+    "NSURL",
+    "NSValue",
+] }
+objc2-app-kit = { version = "0.3", features = [
+    "NSApplication",
+    "NSBitmapImageRep",
+    "NSColor",
+    "NSGraphics",
+    "NSImage",
+    "NSPanel",
+    "NSPasteboard",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSView",
+    "NSVisualEffectView",
+    "NSWindow",
+    "NSWorkspace",
+] }
+objc2-core-foundation = { version = "0.3", features = [
+    "CFBase",
+    "CFMachPort",
+    "CFRunLoop",
+    "CFString",
+    "CFDictionary",
+    "CFArray",
+    "CFNumber",
+    "CFData",
+] }
+objc2-core-graphics = { version = "0.3", features = [
+    "CGEvent",
+    "CGEventTypes",
+    "CGGeometry",
+    "CGDisplayConfiguration",
+] }
+objc2-security = { version = "0.3", features = [
+    "SecBase",
+    "SecItem",
+] }
+
+# Internal workspace crates
+beck-core = { path = "crates/beck-core" }
+beck-platform = { path = "crates/beck-platform" }
+beck-sync = { path = "crates/beck-sync" }
