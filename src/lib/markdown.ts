@@ -19,7 +19,6 @@ export function highlightCode(code: string, _lang?: string | null): string {
   const lines = code.split('\n');
   return lines
     .map((line) => {
-      // Full-line comments
       const trimmed = line.trimStart();
       if (
         trimmed.startsWith('//') ||
@@ -28,7 +27,6 @@ export function highlightCode(code: string, _lang?: string | null): string {
       ) {
         return `<span class="syn-cmt">${escapeHtml(line)}</span>`;
       }
-      // Tokenize strings, numbers, identifiers cleanly in one pass
       let out = '';
       let i = 0;
       while (i < line.length) {
@@ -72,14 +70,25 @@ export function highlightCode(code: string, _lang?: string | null): string {
 }
 
 function renderInline(text: string): string {
-  let s = escapeHtml(text);
-  // Inline code
-  s = s.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>');
+  // Extract inline code spans first so *, _, and [ ] inside backticks are never mangled.
+  const codePlaceholders: string[] = [];
+  let s = escapeHtml(text).replace(/`([^`]+)`/g, (_m, inner: string) => {
+    const idx = codePlaceholders.length;
+    codePlaceholders.push(`<code class="inline-code">${inner}</code>`);
+    return `\u0000CODE${idx}\u0000`;
+  });
+
+  // Safe non-navigating link presentation (prevents WKWebView hover URL chrome)
+  s = s.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+    '<span class="md-link" data-href="$2">$1</span>',
+  );
   // Bold
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  // Italic
-  s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  return s;
+  // Italic (avoid matching intra-word underscores)
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+
+  return s.replace(/\u0000CODE(\d+)\u0000/g, (_m, idx: string) => codePlaceholders[Number(idx)] ?? '');
 }
 
 export function renderMarkdownHtml(md: string, streaming: boolean): string {
@@ -88,12 +97,22 @@ export function renderMarkdownHtml(md: string, streaming: boolean): string {
   let inCode = false;
   let codeLang = '';
   let codeLines: string[] = [];
-  let inList = false;
+  let listMode: 'none' | 'ul' | 'ol' = 'none';
+  let inQuote = false;
 
   const closeList = () => {
-    if (inList) {
+    if (listMode === 'ul') {
       html.push('</ul>');
-      inList = false;
+    } else if (listMode === 'ol') {
+      html.push('</ol>');
+    }
+    listMode = 'none';
+  };
+
+  const closeQuote = () => {
+    if (inQuote) {
+      html.push('</blockquote>');
+      inQuote = false;
     }
   };
 
@@ -101,6 +120,7 @@ export function renderMarkdownHtml(md: string, streaming: boolean): string {
     const line = lines[i];
     if (line.trimStart().startsWith('```')) {
       closeList();
+      closeQuote();
       if (!inCode) {
         inCode = true;
         codeLang = line.trimStart().slice(3).trim();
@@ -124,8 +144,27 @@ export function renderMarkdownHtml(md: string, streaming: boolean): string {
     const trimmed = line.trim();
     if (trimmed === '') {
       closeList();
+      closeQuote();
       continue;
     }
+
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      closeList();
+      closeQuote();
+      html.push('<hr class="md-hr" />');
+      continue;
+    }
+
+    if (trimmed.startsWith('> ')) {
+      closeList();
+      if (!inQuote) {
+        html.push('<blockquote>');
+        inQuote = true;
+      }
+      html.push(`<p>${renderInline(trimmed.slice(2))}</p>`);
+      continue;
+    }
+    closeQuote();
 
     if (trimmed.startsWith('### ')) {
       closeList();
@@ -137,11 +176,19 @@ export function renderMarkdownHtml(md: string, streaming: boolean): string {
       closeList();
       html.push(`<h1>${renderInline(trimmed.slice(2))}</h1>`);
     } else if (/^[-*•]\s+/.test(trimmed)) {
-      if (!inList) {
+      if (listMode !== 'ul') {
+        closeList();
         html.push('<ul>');
-        inList = true;
+        listMode = 'ul';
       }
       html.push(`<li>${renderInline(trimmed.replace(/^[-*•]\s+/, ''))}</li>`);
+    } else if (/^\d+\.\s+/.test(trimmed)) {
+      if (listMode !== 'ol') {
+        closeList();
+        html.push('<ol>');
+        listMode = 'ol';
+      }
+      html.push(`<li>${renderInline(trimmed.replace(/^\d+\.\s+/, ''))}</li>`);
     } else {
       closeList();
       html.push(`<p>${renderInline(trimmed)}</p>`);
@@ -154,14 +201,24 @@ export function renderMarkdownHtml(md: string, streaming: boolean): string {
     );
   }
   closeList();
+  closeQuote();
 
-  if (streaming) {
-    if (html.length === 0) {
-      return '<p><span class="stream-caret"></span></p>';
+  if (streaming && html.length > 0) {
+    // Inject streaming caret inside the last textual tag rather than creating an orphan line.
+    let targetIdx = html.length - 1;
+    while (
+      targetIdx > 0 &&
+      (html[targetIdx] === '</ul>' ||
+        html[targetIdx] === '</ol>' ||
+        html[targetIdx] === '</blockquote>')
+    ) {
+      targetIdx--;
     }
-    const last = html.length - 1;
-    if (html[last].endsWith('</p>')) {
-      html[last] = html[last].slice(0, -4) + '<span class="stream-caret"></span></p>';
+    const last = html[targetIdx];
+    const inlineTags = ['</p>', '</li>', '</h1>', '</h2>', '</h3>', '</code></pre>'];
+    const matched = inlineTags.find((tag) => last.endsWith(tag));
+    if (matched) {
+      html[targetIdx] = last.slice(0, -matched.length) + '<span class="stream-caret"></span>' + matched;
     } else {
       html.push('<span class="stream-caret"></span>');
     }

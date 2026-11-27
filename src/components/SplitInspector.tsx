@@ -1,6 +1,8 @@
-import { For, Match, Show, Switch, createEffect } from 'solid-js';
+import { For, Match, Show, Switch, createEffect, onCleanup } from 'solid-js';
 import type { SplitListItem, SplitPreviewResponse } from '../types/ipc';
 import { highlightCode, renderMarkdownHtml } from '../lib/markdown';
+import { createPointerMoveGuard, createScrollIndicator } from '../lib/ui';
+import { CopyIcon, PinIcon, SplitKindIcon } from './Icons';
 
 interface SplitInspectorProps {
   items: SplitListItem[];
@@ -8,11 +10,16 @@ interface SplitInspectorProps {
   preview: SplitPreviewResponse | null;
   onSelect: (idx: number) => void;
   onExecute: (idx: number, copyOnly: boolean) => void;
+  onCopyColor?: (format: 'hex' | 'rgb' | 'hsl' | 'oklch') => void;
   previewScrollRef: (el: HTMLDivElement) => void;
 }
 
 export function SplitInspector(props: SplitInspectorProps) {
   let leftRef: HTMLDivElement | undefined;
+  let rightScrollRef: HTMLDivElement | undefined;
+  const pointerGuard = createPointerMoveGuard();
+  const leftScroll = createScrollIndicator();
+  const rightScroll = createScrollIndicator();
 
   createEffect(() => {
     const idx = props.selectedIndex;
@@ -21,15 +28,30 @@ export function SplitInspector(props: SplitInspectorProps) {
     el?.scrollIntoView({ block: 'nearest' });
   });
 
+  // Always reset preview scroll offset to top when switching items
+  createEffect(() => {
+    void props.preview?.id;
+    if (rightScrollRef) {
+      rightScrollRef.scrollTop = 0;
+    }
+  });
+
+  onCleanup(() => {
+    leftScroll.dispose();
+    rightScroll.dispose();
+  });
+
   return (
     <div class="split-stage">
-      <div ref={leftRef} class="split-left scroll-area">
+      <div
+        ref={leftRef}
+        class="split-left scroll-area"
+        onScroll={() => leftScroll.onScroll(leftRef)}
+      >
         <Show
           when={props.items.length > 0}
           fallback={
-            <div style={{ padding: '14px 12px', color: 'var(--text-tertiary)', 'font-size': '12.5px' }}>
-              No matching entries
-            </div>
+            <div class="split-empty-state">No matching entries</div>
           }
         >
           <For each={props.items}>
@@ -38,16 +60,35 @@ export function SplitInspector(props: SplitInspectorProps) {
                 data-split-idx={i()}
                 class="split-item"
                 classList={{ selected: props.selectedIndex === i() }}
-                onMouseEnter={() => props.onSelect(i())}
+                onMouseMove={(e) => {
+                  if (pointerGuard.moved(e)) props.onSelect(i());
+                }}
                 onClick={(e) => props.onExecute(i(), e.metaKey)}
               >
-                <Show when={item.color_hex}>
-                  {(hex) => <span class="row-color-dot" style={{ background: hex(), width: '11px', height: '11px' }} />}
-                </Show>
+                <span class="split-item-icon">
+                  <Show
+                    when={item.color_hex}
+                    fallback={<SplitKindIcon kind={item.kind} />}
+                  >
+                    {(hex) => (
+                      <span
+                        class="row-color-dot"
+                        style={{ background: hex(), width: '11px', height: '11px' }}
+                      />
+                    )}
+                  </Show>
+                </span>
                 <span class="split-item-title">{item.title}</span>
-                <Show when={item.pinned}>
-                  <span class="split-item-pin" title="Pinned" />
-                </Show>
+                <span class="split-item-meta">
+                  <Show when={item.pinned}>
+                    <span class="split-item-pin-icon" title="Pinned">
+                      <PinIcon />
+                    </span>
+                  </Show>
+                  <Show when={item.time_label}>
+                    <span class="split-item-time tabular">{item.time_label}</span>
+                  </Show>
+                </span>
               </div>
             )}
           </For>
@@ -55,8 +96,22 @@ export function SplitInspector(props: SplitInspectorProps) {
       </div>
 
       <div class="split-right">
-        <div ref={props.previewScrollRef} class="split-preview-body scroll-area selectable-preview">
-          <Show when={props.preview}>
+        <div
+          ref={(el) => {
+            rightScrollRef = el;
+            props.previewScrollRef(el);
+          }}
+          class="split-preview-body scroll-area selectable-preview"
+          onScroll={() => rightScroll.onScroll(rightScrollRef)}
+        >
+          <Show
+            when={props.preview}
+            fallback={
+              <Show when={props.items.length === 0}>
+                <div class="split-empty-preview">Nothing selected</div>
+              </Show>
+            }
+          >
             {(prev) => (
               <Switch>
                 <Match when={prev().body.preview_type === 'text'}>
@@ -93,7 +148,10 @@ export function SplitInspector(props: SplitInspectorProps) {
                     };
                     return (
                       <div class="split-image-wrap">
-                        <Show when={b.data_uri}>
+                        <Show
+                          when={b.data_uri}
+                          fallback={<span class="split-empty-preview">Image preview unavailable</span>}
+                        >
                           <img src={b.data_uri} alt="" draggable={false} />
                         </Show>
                       </div>
@@ -106,26 +164,37 @@ export function SplitInspector(props: SplitInspectorProps) {
                       preview_type: 'color';
                       color: { hex: string; rgb: string; hsl: string; oklch: string };
                     };
+                    const formats: Array<{ fmt: 'hex' | 'rgb' | 'hsl' | 'oklch'; label: string; value: string }> = [
+                      { fmt: 'hex', label: 'HEX', value: b.color.hex },
+                      { fmt: 'rgb', label: 'RGB', value: b.color.rgb },
+                      { fmt: 'hsl', label: 'HSL', value: b.color.hsl },
+                      { fmt: 'oklch', label: 'OKLCH', value: b.color.oklch },
+                    ];
                     return (
                       <div class="color-preview-wrap">
-                        <div class="color-swatch-large" style={{ background: b.color.hex }} />
+                        <div class="color-swatch-frame">
+                          <div class="color-swatch-large" style={{ background: b.color.hex }} />
+                        </div>
                         <div class="color-table tabular">
-                          <div class="color-row">
-                            <span class="color-row-key">HEX</span>
-                            <span class="color-row-val">{b.color.hex}</span>
-                          </div>
-                          <div class="color-row">
-                            <span class="color-row-key">RGB</span>
-                            <span class="color-row-val">{b.color.rgb}</span>
-                          </div>
-                          <div class="color-row">
-                            <span class="color-row-key">HSL</span>
-                            <span class="color-row-val">{b.color.hsl}</span>
-                          </div>
-                          <div class="color-row">
-                            <span class="color-row-key">OKLCH</span>
-                            <span class="color-row-val">{b.color.oklch}</span>
-                          </div>
+                          <For each={formats}>
+                            {(row) => (
+                              <button
+                                type="button"
+                                class="color-row color-row-btn"
+                                tabIndex={-1}
+                                title={`Copy ${row.label}`}
+                                onClick={() => props.onCopyColor?.(row.fmt)}
+                              >
+                                <span class="color-row-key">{row.label}</span>
+                                <span class="color-row-right">
+                                  <span class="color-row-val">{row.value}</span>
+                                  <span class="color-row-copy">
+                                    <CopyIcon />
+                                  </span>
+                                </span>
+                              </button>
+                            )}
+                          </For>
                         </div>
                       </div>
                     );

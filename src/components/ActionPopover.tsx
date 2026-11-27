@@ -1,9 +1,11 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import type { SecondaryAction } from '../types/ipc';
+import { createPointerMoveGuard, createScrollIndicator, isImeComposing } from '../lib/ui';
 
 interface ActionPopoverProps {
   open: boolean;
   actions: SecondaryAction[];
+  currentAlias?: string | null;
   onExecute: (action: SecondaryAction, extra?: string) => void;
   onClose: () => void;
 }
@@ -14,9 +16,13 @@ export function ActionPopover(props: ActionPopoverProps) {
   const [aliasMode, setAliasMode] = createSignal(false);
   const [aliasInput, setAliasInput] = createSignal('');
 
+  let popoverEl: HTMLDivElement | undefined;
   let filterEl: HTMLInputElement | undefined;
   let aliasEl: HTMLInputElement | undefined;
   let listEl: HTMLDivElement | undefined;
+
+  const pointerGuard = createPointerMoveGuard();
+  const scrollInd = createScrollIndicator();
 
   const filtered = createMemo(() => {
     const q = filter().trim().toLowerCase();
@@ -29,7 +35,8 @@ export function ActionPopover(props: ActionPopoverProps) {
       setFilter('');
       setSelectedIdx(0);
       setAliasMode(false);
-      setAliasInput('');
+      setAliasInput(props.currentAlias ?? '');
+      pointerGuard.reset();
       queueMicrotask(() => filterEl?.focus());
       requestAnimationFrame(() => filterEl?.focus());
     }
@@ -52,16 +59,33 @@ export function ActionPopover(props: ActionPopoverProps) {
   const triggerAction = (act: SecondaryAction | undefined) => {
     if (!act) return;
     if (act.id === 'pin_alias') {
+      setAliasInput(props.currentAlias ?? '');
       setAliasMode(true);
-      queueMicrotask(() => aliasEl?.focus());
-      requestAnimationFrame(() => aliasEl?.focus());
+      queueMicrotask(() => {
+        aliasEl?.focus();
+        aliasEl?.select();
+      });
+      requestAnimationFrame(() => {
+        aliasEl?.focus();
+        aliasEl?.select();
+      });
       return;
     }
     props.onExecute(act);
   };
 
+  const handleWindowMouseDown = (e: MouseEvent) => {
+    if (!props.open) return;
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    if (popoverEl?.contains(target)) return;
+    if (target.closest('[data-popover-trigger="true"]')) return;
+    props.onClose();
+  };
+
   const handleWindowKeyDown = (e: KeyboardEvent) => {
     if (!props.open) return;
+    if (isImeComposing(e)) return;
 
     // ⌘K closes popover cleanly (handled by App.tsx too, skip double handling)
     if (e.metaKey && e.key.toLowerCase() === 'k') return;
@@ -116,14 +140,17 @@ export function ActionPopover(props: ActionPopoverProps) {
 
   onMount(() => {
     window.addEventListener('keydown', handleWindowKeyDown, true);
+    window.addEventListener('mousedown', handleWindowMouseDown, true);
     onCleanup(() => {
       window.removeEventListener('keydown', handleWindowKeyDown, true);
+      window.removeEventListener('mousedown', handleWindowMouseDown, true);
+      scrollInd.dispose();
     });
   });
 
   return (
     <Show when={props.open}>
-      <div class="action-popover">
+      <div ref={popoverEl} class="action-popover">
         <Show
           when={!aliasMode()}
           fallback={
@@ -133,10 +160,20 @@ export function ActionPopover(props: ActionPopoverProps) {
                 ref={aliasEl}
                 class="alias-prompt-input"
                 type="text"
+                spellcheck={false}
+                autocomplete="off"
                 placeholder="e.g. c, tr, cb"
                 value={aliasInput()}
                 onInput={(e) => setAliasInput(e.currentTarget.value)}
               />
+              <div class="alias-prompt-hint">
+                <span>
+                  <span class="keycap">↵</span> Save
+                </span>
+                <span>
+                  <span class="keycap">⎋</span> Back
+                </span>
+              </div>
             </div>
           }
         >
@@ -153,26 +190,37 @@ export function ActionPopover(props: ActionPopoverProps) {
               setSelectedIdx(0);
             }}
           />
-          <div ref={listEl} class="action-popover-list scroll-area">
-            <For each={filtered()}>
-              {(act, i) => (
-                <div
-                  data-act-idx={i()}
-                  class="action-popover-item"
-                  classList={{
-                    selected: selectedIdx() === i(),
-                    danger: act.danger,
-                  }}
-                  onMouseEnter={() => setSelectedIdx(i())}
-                  onClick={() => triggerAction(act)}
-                >
-                  <span>{act.title}</span>
-                  <Show when={act.shortcut}>
-                    {(sc) => <span class="keycap">{sc()}</span>}
-                  </Show>
-                </div>
-              )}
-            </For>
+          <div
+            ref={listEl}
+            class="action-popover-list scroll-area"
+            onScroll={() => scrollInd.onScroll(listEl)}
+          >
+            <Show
+              when={filtered().length > 0}
+              fallback={<div class="action-popover-empty">No matching actions</div>}
+            >
+              <For each={filtered()}>
+                {(act, i) => (
+                  <div
+                    data-act-idx={i()}
+                    class="action-popover-item"
+                    classList={{
+                      selected: selectedIdx() === i(),
+                      danger: act.danger,
+                    }}
+                    onMouseMove={(e) => {
+                      if (pointerGuard.moved(e)) setSelectedIdx(i());
+                    }}
+                    onClick={() => triggerAction(act)}
+                  >
+                    <span class="action-popover-title">{act.title}</span>
+                    <Show when={act.shortcut}>
+                      {(sc) => <span class="keycap">{sc()}</span>}
+                    </Show>
+                  </div>
+                )}
+              </For>
+            </Show>
           </div>
         </Show>
       </div>

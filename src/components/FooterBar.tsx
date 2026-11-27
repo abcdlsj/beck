@@ -4,11 +4,18 @@ import type { ViewMode } from '../types/ipc';
 interface FooterBarProps {
   mode: ViewMode;
   contextSummary: string;
-  feedback: { message: string; isError: boolean } | null;
-  primaryLabel: string;
+  feedback: { message: string; isError: boolean; seq: number } | null;
+  primaryLabel: string | null;
+  primaryKeycap?: string;
   secondaryLabel: string | null;
+  secondaryKeycap?: string;
   secondaryDanger: boolean;
   showRetry: boolean;
+  canShowActions: boolean;
+  onPrimary?: () => void;
+  onSecondary?: () => void;
+  onRetry?: () => void;
+  onToggleActions?: () => void;
 }
 
 export function FooterBar(props: FooterBarProps) {
@@ -21,36 +28,78 @@ export function FooterBar(props: FooterBarProps) {
           error: !!props.feedback && props.feedback.isError,
         }}
       >
-        <Show when={props.feedback?.isError}>
-          <span class="status-dot danger" />
+        <Show when={props.feedback}>
+          {(fb) => (
+            <span class="footer-feedback-text" data-seq={fb().seq}>
+              <Show when={fb().isError}>
+                <span class="status-dot danger" />
+              </Show>
+              <span>{fb().message}</span>
+            </span>
+          )}
         </Show>
-        <span>{props.feedback ? props.feedback.message : props.contextSummary}</span>
+        <Show when={!props.feedback}>
+          <span>{props.contextSummary}</span>
+        </Show>
       </div>
 
       <div class="footer-right">
         <Show when={props.showRetry}>
-          <span class="footer-hint">
+          <button
+            type="button"
+            class="footer-hint footer-hint-btn"
+            tabIndex={-1}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => props.onRetry?.()}
+          >
             <span>Retry</span>
             <span class="keycap">⌘R</span>
-          </span>
+          </button>
         </Show>
-        <span class="footer-hint">
-          <span>{props.primaryLabel}</span>
-          <span class="keycap">↵</span>
-        </span>
-        <Show when={props.secondaryLabel}>
+
+        <Show when={props.primaryLabel}>
           {(label) => (
-            <span class="footer-hint" classList={{ danger: props.secondaryDanger }}>
+            <button
+              type="button"
+              class="footer-hint footer-hint-btn"
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => props.onPrimary?.()}
+            >
               <span>{label()}</span>
-              <span class="keycap">⌘↵</span>
-            </span>
+              <span class="keycap">{props.primaryKeycap ?? '↵'}</span>
+            </button>
           )}
         </Show>
-        <Show when={props.mode !== 'canvas' && props.mode !== 'slots' && props.mode !== 'settings' && props.mode !== 'stats' && props.mode !== 'uninstall'}>
-          <span class="footer-hint">
+
+        <Show when={props.secondaryLabel}>
+          {(label) => (
+            <button
+              type="button"
+              class="footer-hint footer-hint-btn"
+              classList={{ danger: props.secondaryDanger }}
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => props.onSecondary?.()}
+            >
+              <span>{label()}</span>
+              <span class="keycap">{props.secondaryKeycap ?? '⌘↵'}</span>
+            </button>
+          )}
+        </Show>
+
+        <Show when={props.canShowActions}>
+          <button
+            type="button"
+            class="footer-hint footer-hint-btn"
+            data-popover-trigger="true"
+            tabIndex={-1}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => props.onToggleActions?.()}
+          >
             <span>Actions</span>
             <span class="keycap">⌘K</span>
-          </span>
+          </button>
         </Show>
       </div>
     </footer>

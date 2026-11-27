@@ -1,7 +1,8 @@
-import { For, Show, createEffect, createMemo } from 'solid-js';
+import { For, Show, createEffect, createMemo, onCleanup } from 'solid-js';
 import type { UninstallAppRow, UninstallPlan } from '../types/ipc';
 import { assetUrl } from '../lib/tauri';
-import { KindIcon } from './Icons';
+import { createScrollIndicator } from '../lib/ui';
+import { AppIconImg, KindIcon } from './Icons';
 
 interface UninstallViewProps {
   apps: UninstallAppRow[];
@@ -13,6 +14,7 @@ interface UninstallViewProps {
   executing: boolean;
   onSelectApp: (idx: number) => void;
   onTogglePath: (path: string) => void;
+  onToggleAll: (checked: boolean) => void;
   onRequestUninstall: () => void;
   previewScrollRef: (el: HTMLDivElement) => void;
 }
@@ -26,6 +28,9 @@ function formatBytesUi(bytes: number): string {
 
 export function UninstallView(props: UninstallViewProps) {
   let leftRef: HTMLDivElement | undefined;
+  let rightFilesRef: HTMLDivElement | undefined;
+  const leftScroll = createScrollIndicator();
+  const rightScroll = createScrollIndicator();
 
   createEffect(() => {
     const idx = props.selectedIndex;
@@ -34,9 +39,22 @@ export function UninstallView(props: UninstallViewProps) {
     el?.scrollIntoView({ block: 'nearest' });
   });
 
+  // Reset file list scroll offset when inspecting a different application
+  createEffect(() => {
+    void props.plan?.app_id;
+    if (rightFilesRef) {
+      rightFilesRef.scrollTop = 0;
+    }
+  });
+
+  onCleanup(() => {
+    leftScroll.dispose();
+    rightScroll.dispose();
+  });
+
   const selectedSummary = createMemo(() => {
     const p = props.plan;
-    if (!p) return { count: 0, bytes: 0 };
+    if (!p) return { count: 0, total: 0, bytes: 0 };
     let count = 0;
     let bytes = 0;
     for (const item of p.items) {
@@ -45,18 +63,25 @@ export function UninstallView(props: UninstallViewProps) {
         bytes += item.byte_size;
       }
     }
-    return { count, bytes };
+    return { count, total: p.items.length, bytes };
+  });
+
+  const allSelected = createMemo(() => {
+    const s = selectedSummary();
+    return s.total > 0 && s.count === s.total;
   });
 
   return (
     <div class="split-stage">
-      <div ref={leftRef} class="split-left scroll-area">
+      <div
+        ref={leftRef}
+        class="split-left scroll-area"
+        onScroll={() => leftScroll.onScroll(leftRef)}
+      >
         <Show
           when={props.apps.length > 0}
           fallback={
-            <div style={{ padding: '14px 12px', color: 'var(--text-tertiary)', 'font-size': '12.5px' }}>
-              No matching applications
-            </div>
+            <div class="split-empty-state">No matching applications</div>
           }
         >
           <For each={props.apps}>
@@ -65,12 +90,11 @@ export function UninstallView(props: UninstallViewProps) {
               return (
                 <div
                   data-uninst-idx={i()}
-                  class="split-item"
+                  class="split-item uninst-app-item"
                   classList={{
                     selected: props.selectedIndex === i(),
                     'is-protected': app.is_protected,
                   }}
-                  onMouseEnter={() => props.onSelectApp(i())}
                   onClick={() => props.onSelectApp(i())}
                 >
                   <Show
@@ -81,7 +105,7 @@ export function UninstallView(props: UninstallViewProps) {
                       </span>
                     }
                   >
-                    {(src) => <img class="uninst-mini-icon" src={src()} alt="" draggable={false} />}
+                    {(src) => <AppIconImg src={src()} kind="app" class="uninst-mini-icon" />}
                   </Show>
                   <span class="split-item-title">{app.name}</span>
                   <Show when={app.is_protected}>
@@ -116,7 +140,7 @@ export function UninstallView(props: UninstallViewProps) {
                       </div>
                     }
                   >
-                    {(src) => <img class="uninst-hero-icon" src={src()} alt="" draggable={false} />}
+                    {(src) => <AppIconImg src={src()} kind="app" class="uninst-hero-icon" />}
                   </Show>
                   <div class="uninst-hero-meta">
                     <div class="uninst-hero-title-row">
@@ -135,7 +159,14 @@ export function UninstallView(props: UninstallViewProps) {
                   </div>
                 </div>
 
-                <div ref={props.previewScrollRef} class="uninst-files scroll-area">
+                <div
+                  ref={(el) => {
+                    rightFilesRef = el;
+                    props.previewScrollRef(el);
+                  }}
+                  class="uninst-files scroll-area"
+                  onScroll={() => rightScroll.onScroll(rightFilesRef)}
+                >
                   <Show
                     when={!plan().is_protected}
                     fallback={
@@ -169,9 +200,23 @@ export function UninstallView(props: UninstallViewProps) {
 
                 <Show when={!plan().is_protected}>
                   <div class="uninst-action-bar">
-                    <span class="uninst-action-note">
-                      Moves selected files safely to macOS Trash
-                    </span>
+                    <div class="uninst-action-left">
+                      <Show when={plan().items.length > 1}>
+                        <button
+                          type="button"
+                          class="uninst-toggle-all-btn tabular"
+                          tabIndex={-1}
+                          onClick={() => props.onToggleAll(!allSelected())}
+                        >
+                          {allSelected() ? 'Deselect All' : 'Select All'}
+                        </button>
+                      </Show>
+                      <span class="uninst-action-note tabular">
+                        {props.confirmArmed
+                          ? 'Press ⌘↵ again or click · ⎋ cancel'
+                          : `${selectedSummary().count}/${selectedSummary().total} · moves to Trash`}
+                      </span>
+                    </div>
                     <button
                       type="button"
                       class="uninst-trash-btn tabular"

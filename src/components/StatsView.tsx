@@ -1,5 +1,6 @@
-import { For, Show, createMemo } from 'solid-js';
+import { For, Show, createMemo, createSignal, onCleanup } from 'solid-js';
 import type { UsageStatsReport } from '../types/ipc';
+import { createScrollIndicator } from '../lib/ui';
 
 interface StatsViewProps {
   report: UsageStatsReport | null;
@@ -19,6 +20,10 @@ function formatDuration(secs: number): string {
 }
 
 export function StatsView(props: StatsViewProps) {
+  let stageEl: HTMLDivElement | undefined;
+  const scrollInd = createScrollIndicator();
+  const [hoveredHour, setHoveredHour] = createSignal<number | null>(null);
+
   const maxHour = createMemo(() => {
     const arr = props.report?.hourly_distribution ?? [];
     return Math.max(1, ...arr);
@@ -29,9 +34,18 @@ export function StatsView(props: StatsViewProps) {
     return Math.max(1, ...apps.map((a) => a.count));
   });
 
+  onCleanup(() => scrollInd.dispose());
+
   return (
-    <div class="stats-stage scroll-area">
-      <Show when={props.report}>
+    <div
+      ref={stageEl}
+      class="stats-stage scroll-area"
+      onScroll={() => scrollInd.onScroll(stageEl)}
+    >
+      <Show
+        when={props.report}
+        fallback={<div class="uninst-loading">Loading local stats…</div>}
+      >
         {(rep) => (
           <>
             <div class="stats-toolbar">
@@ -79,9 +93,20 @@ export function StatsView(props: StatsViewProps) {
                 <div class="stats-kpi-val">{rep().active_days}</div>
                 <div class="stats-kpi-label">Active Days</div>
               </div>
-              <div class="stats-kpi-card">
+              <div
+                class="stats-kpi-card"
+                title={
+                  rep().current_streak_days > 0
+                    ? `Current streak: ${rep().current_streak_days}d`
+                    : undefined
+                }
+              >
                 <div class="stats-kpi-val">{rep().longest_streak_days}d</div>
-                <div class="stats-kpi-label">Best Streak</div>
+                <div class="stats-kpi-label">
+                  {rep().current_streak_days > 0
+                    ? `Streak · now ${rep().current_streak_days}d`
+                    : 'Best Streak'}
+                </div>
               </div>
               <div class="stats-kpi-card">
                 <div class="stats-kpi-val">{formatDuration(rep().estimated_time_saved_secs)}</div>
@@ -143,27 +168,45 @@ export function StatsView(props: StatsViewProps) {
               </div>
             </div>
 
-            <div class="stats-panel" style={{ 'margin-top': '10px' }}>
+            <div class="stats-panel">
               <div class="stats-panel-header tabular">
                 <span class="stats-panel-title">Hourly Activity (24h)</span>
                 <span class="stats-panel-sub">
-                  Peak {String(rep().peak_hour).padStart(2, '0')}:00 · Busiest{' '}
-                  {WEEKDAYS[rep().busiest_weekday] ?? 'Mon'}
+                  {hoveredHour() !== null
+                    ? `${String(hoveredHour()).padStart(2, '0')}:00 · ${rep().hourly_distribution[hoveredHour()!] ?? 0} events`
+                    : `Peak ${String(rep().peak_hour).padStart(2, '0')}:00 · Busiest ${WEEKDAYS[rep().busiest_weekday] ?? 'Mon'}`}
                 </span>
               </div>
-              <div class="stats-sparkline">
+              <div
+                class="stats-sparkline"
+                onMouseLeave={() => setHoveredHour(null)}
+              >
                 <For each={rep().hourly_distribution}>
                   {(cnt, hr) => (
                     <div
-                      class="stats-spark-bar"
-                      classList={{ peak: hr() === rep().peak_hour && cnt > 0 }}
-                      style={{
-                        height: `${cnt === 0 ? 3 : Math.max(12, (cnt / maxHour()) * 100)}%`,
-                      }}
-                      title={`${String(hr()).padStart(2, '0')}:00 — ${cnt} events`}
-                    />
+                      class="stats-spark-col"
+                      onMouseEnter={() => setHoveredHour(hr())}
+                    >
+                      <div
+                        class="stats-spark-bar"
+                        classList={{
+                          peak: hr() === rep().peak_hour && cnt > 0,
+                          hovered: hoveredHour() === hr(),
+                        }}
+                        style={{
+                          height: `${cnt === 0 ? 4 : Math.max(14, (cnt / maxHour()) * 100)}%`,
+                        }}
+                      />
+                    </div>
                   )}
                 </For>
+              </div>
+              <div class="stats-spark-axis tabular">
+                <span>00</span>
+                <span>06</span>
+                <span>12</span>
+                <span>18</span>
+                <span>23</span>
               </div>
             </div>
           </>

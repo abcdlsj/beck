@@ -8,8 +8,10 @@
   /* Dark HUD (Default) — high-opacity frosted glass & AAA/AA+ foreground contrast */
   --bg-glass: rgba(22, 22, 26, 0.94);
   --border-outer: rgba(255, 255, 255, 0.20);
+  --rim-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
   --shadow-outer: 0 22px 60px rgba(0, 0, 0, 0.60), 0 4px 16px rgba(0, 0, 0, 0.44);
   --divider: rgba(255, 255, 255, 0.10);
+  --row-hover: rgba(255, 255, 255, 0.055);
   --row-selected: rgba(255, 255, 255, 0.14);
   --row-selected-ring: rgba(255, 255, 255, 0.10);
   --text-primary: #FFFFFF;
@@ -37,8 +39,10 @@
   /* Crisp Light — high-opacity frosted surface & deep obsidian ink for zero bleed-through */
   --bg-glass: rgba(252, 252, 254, 0.94);
   --border-outer: rgba(0, 0, 0, 0.16);
+  --rim-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.75);
   --shadow-outer: 0 20px 52px rgba(0, 0, 0, 0.18), 0 3px 12px rgba(0, 0, 0, 0.10);
   --divider: rgba(0, 0, 0, 0.09);
+  --row-hover: rgba(0, 0, 0, 0.038);
   --row-selected: rgba(0, 0, 0, 0.085);
   --row-selected-ring: rgba(0, 0, 0, 0.08);
   --text-primary: #0F0F12;
@@ -176,5 +180,16 @@ body,
   }
   50% {
     opacity: 0.2;
+  }
+}
+
+@keyframes feedback-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }

@@ -7,6 +7,7 @@ import {
   onMount,
 } from 'solid-js';
 import { api, onCatalogUpdated, onFeedback, onStream, onWake } from './lib/tauri';
+import { isImeComposing } from './lib/ui';
 import type {
   CalcResult,
   ExecuteResponse,
@@ -38,6 +39,7 @@ const ROW_H = 40;
 const CALC_H = 72;
 const MAX_STAGE_H = 358;
 const MIN_PANEL_H = 300;
+const CMD_HOLD_DELAY_MS = 150;
 
 export default function App() {
   const [mode, setMode] = createSignal<ViewMode>('root');
@@ -87,6 +89,7 @@ export default function App() {
   const [slotNames, setSlotNames] = createSignal<string[]>([]);
   const [slotValues, setSlotValues] = createSignal<Record<string, string>>({});
   const [focusedSlotIdx, setFocusedSlotIdx] = createSignal(0);
+  const [slotFocusTick, setSlotFocusTick] = createSignal(0);
 
   // Inline settings state
   const [settings, setSettings] = createSignal<SettingsSnapshot>({
@@ -119,21 +122,43 @@ export default function App() {
   const [popoverActions, setPopoverActions] = createSignal<SecondaryAction[]>([]);
 
   // Silent 2s footer feedback (Zero Toast Noise)
-  const [feedback, setFeedback] = createSignal<{ message: string; isError: boolean } | null>(
-    null,
-  );
+  let feedbackSeq = 0;
+  const [feedback, setFeedback] = createSignal<{
+    message: string;
+    isError: boolean;
+    seq: number;
+  } | null>(null);
   let feedbackTimer: number | undefined;
   let elapsedInterval: number | undefined;
+  let cmdHoldTimer: number | undefined;
+  let wakeAnimTimer: number | undefined;
   let streamStartTs = 0;
+  let lastResizedHeight = -1;
 
   let headerInputEl: HTMLInputElement | undefined;
   let previewScrollEl: HTMLDivElement | undefined;
   let canvasScrollEl: HTMLDivElement | undefined;
 
+  const triggerWakeAnim = () => {
+    window.clearTimeout(wakeAnimTimer);
+    setAnimState('waking');
+    wakeAnimTimer = window.setTimeout(() => {
+      if (animState() === 'waking') {
+        setAnimState('idle');
+      }
+    }, 110);
+  };
+
+  const clearCmdHold = () => {
+    window.clearTimeout(cmdHoldTimer);
+    cmdHoldTimer = undefined;
+    setCmdHeld(false);
+  };
+
   const showFeedback = (message: string, isError = false) => {
-    setFeedback({ message, isError });
+    setFeedback({ message, isError, seq: ++feedbackSeq });
     window.clearTimeout(feedbackTimer);
-    feedbackTimer = window.setTimeout(() => setFeedback(null), 2000);
+    feedbackTimer = window.setTimeout(() => setFeedback(null), 2200);
   };
 
   const applyTheme = (pref: string) => {
@@ -175,13 +200,16 @@ export default function App() {
 
   createEffect(() => {
     const h = desiredHeight();
+    if (h === lastResizedHeight) return;
+    lastResizedHeight = h;
     void api.panelResize(h);
   });
 
   // Query root catalog on every keystroke (<2ms backend)
   let rootQuerySeq = 0;
-  const runRootQuery = async (q: string) => {
+  const runRootQuery = async (q: string, preserveSelection = false) => {
     const seq = ++rootQuerySeq;
+    const prevIdx = rootIdx();
     try {
       const res = await api.queryRoot(q);
       if (seq !== rootQuerySeq) return;
@@ -189,7 +217,16 @@ export default function App() {
       setRootItems(res.items);
       setFallbackRows(res.fallback_rows);
       setIsPortMode(res.is_port_mode);
-      setRootIdx(0);
+      if (preserveSelection) {
+        const calcOffset = res.calc ? 1 : 0;
+        const nextCount =
+          res.items.length > 0 || calcOffset > 0
+            ? calcOffset + res.items.length
+            : res.fallback_rows.length;
+        setRootIdx(nextCount > 0 ? Math.min(prevIdx, nextCount - 1) : 0);
+      } else {
+        setRootIdx(0);
+      }
     } catch (err) {
       showFeedback(String(err), true);
     }
@@ -197,15 +234,20 @@ export default function App() {
 
   // Query split items (clipboard / snippets / script)
   let splitQuerySeq = 0;
-  const runSplitQuery = async (source: string, q: string) => {
+  const runSplitQuery = async (source: string, q: string, preserveSelection = false) => {
     const seq = ++splitQuerySeq;
+    const prevIdx = splitIdx();
     try {
       const items = await api.querySplitItems(source, q);
       if (seq !== splitQuerySeq) return;
       setSplitItems(items);
-      setSplitIdx(0);
-      if (items.length > 0) {
-        const prev = await api.getSplitPreview(source, items[0].id);
+      const nextIdx =
+        preserveSelection && items.length > 0
+          ? Math.min(prevIdx, items.length - 1)
+          : 0;
+      setSplitIdx(nextIdx);
+      if (items[nextIdx]) {
+        const prev = await api.getSplitPreview(source, items[nextIdx].id);
         if (seq === splitQuerySeq) setSplitPreview(prev);
       } else {
         setSplitPreview(null);
@@ -234,6 +276,7 @@ export default function App() {
   });
 
   const hideWithFade = () => {
+    clearCmdHold();
     setAnimState('hiding');
     window.setTimeout(() => {
       void api.panelHide();
@@ -246,7 +289,7 @@ export default function App() {
       case 'done':
         if (res.feedback) showFeedback(res.feedback);
         if (isPortMode() && !res.hide_panel) {
-          void runRootQuery(rootQuery());
+          void runRootQuery(rootQuery(), true);
         }
         break;
       case 'enter_split_inspector':
@@ -265,6 +308,7 @@ export default function App() {
         setSlotNames(res.slots);
         setSlotValues({});
         setFocusedSlotIdx(0);
+        setSlotFocusTick((t) => t + 1);
         setMode('slots');
         break;
       case 'enter_settings':
@@ -305,6 +349,33 @@ export default function App() {
       return calcOffset + rootItems().length;
     }
     return fallbackRows().length;
+  });
+
+  const selectedRootItem = createMemo(() => {
+    const curCalc = calc();
+    const idx = rootIdx();
+    if (curCalc && idx === 0) return null;
+    return rootItems()[curCalc ? idx - 1 : idx] ?? null;
+  });
+
+  const currentSelectedAlias = createMemo(() => {
+    if (mode() === 'root') {
+      return selectedRootItem()?.pinned_alias ?? null;
+    }
+    if (mode() === 'split' && splitSource() === 'snippets') {
+      return splitItems()[splitIdx()]?.time_label || null;
+    }
+    return null;
+  });
+
+  const canShowActions = createMemo(() => {
+    if (mode() === 'root') {
+      return selectedRootItem() !== null;
+    }
+    if (mode() === 'split') {
+      return splitItems().length > 0;
+    }
+    return false;
   });
 
   const executeRootAt = async (idx: number, secondary: boolean) => {
@@ -352,26 +423,38 @@ export default function App() {
     }
   };
 
-  const openActionPopover = async () => {
-    if (
-      mode() === 'canvas' ||
-      mode() === 'slots' ||
-      mode() === 'settings' ||
-      mode() === 'stats' ||
-      mode() === 'uninstall'
-    )
+  const runDirectSecondaryAction = async (
+    source: string,
+    itemId: string,
+    actionId: string,
+    extra?: string,
+  ) => {
+    if (!itemId) return;
+    if (actionId === 'uninstall_app') {
+      void openUninstallView(itemId);
       return;
-    let source = 'root';
-    let itemId = '';
-    if (mode() === 'split') {
-      source = splitSource();
-      itemId = splitItems()[splitIdx()]?.id ?? '';
-    } else {
-      const curCalc = calc();
-      const idx = rootIdx();
-      if (curCalc && idx === 0) return;
-      itemId = rootItems()[curCalc ? idx - 1 : idx]?.id ?? '';
     }
+    try {
+      const msg = await api.executeSecondaryAction(source, itemId, actionId, extra);
+      showFeedback(msg);
+      if (mode() === 'split') {
+        void runSplitQuery(splitSource(), splitQuery(), true);
+      } else {
+        void runRootQuery(rootQuery(), true);
+      }
+    } catch (err) {
+      showFeedback(String(err), true);
+    }
+    queueMicrotask(() => headerInputEl?.focus());
+  };
+
+  const openActionPopover = async () => {
+    if (!canShowActions()) return;
+    const source = mode() === 'split' ? splitSource() : 'root';
+    const itemId =
+      mode() === 'split'
+        ? splitItems()[splitIdx()]?.id ?? ''
+        : selectedRootItem()?.id ?? '';
     if (!itemId) return;
     const actions = await api.getSecondaryActions(source, itemId);
     if (actions.length === 0) return;
@@ -382,30 +465,11 @@ export default function App() {
   const handleSecondaryAction = async (act: SecondaryAction, extra?: string) => {
     setPopoverOpen(false);
     const source = mode() === 'split' ? splitSource() : 'root';
-    let itemId = '';
-    if (mode() === 'split') {
-      itemId = splitItems()[splitIdx()]?.id ?? '';
-    } else {
-      const curCalc = calc();
-      itemId = rootItems()[curCalc ? rootIdx() - 1 : rootIdx()]?.id ?? '';
-    }
-    if (!itemId) return;
-    if (act.id === 'uninstall_app') {
-      void openUninstallView(itemId);
-      return;
-    }
-    try {
-      const msg = await api.executeSecondaryAction(source, itemId, act.id, extra);
-      showFeedback(msg);
-      if (mode() === 'split') {
-        void runSplitQuery(splitSource(), splitQuery());
-      } else {
-        void runRootQuery(rootQuery());
-      }
-    } catch (err) {
-      showFeedback(String(err), true);
-    }
-    queueMicrotask(() => headerInputEl?.focus());
+    const itemId =
+      mode() === 'split'
+        ? splitItems()[splitIdx()]?.id ?? ''
+        : selectedRootItem()?.id ?? '';
+    await runDirectSecondaryAction(source, itemId, act.id, extra);
   };
 
   let uninstPlanSeq = 0;
@@ -460,6 +524,17 @@ export default function App() {
     setMode('uninstall');
     await runUninstallSearch('', focusAppId);
     queueMicrotask(() => headerInputEl?.focus());
+  };
+
+  const handleUninstallToggleAll = (checked: boolean) => {
+    const plan = uninstPlan();
+    if (!plan || plan.is_protected) return;
+    setUninstConfirmArmed(false);
+    const next: Record<string, boolean> = {};
+    for (const item of plan.items) {
+      next[item.path] = checked;
+    }
+    setUninstChecked(next);
   };
 
   const handleUninstallConfirm = async () => {
@@ -554,6 +629,7 @@ export default function App() {
 
   const exitSubViewToRoot = () => {
     const prevQuery = savedRootQuery();
+    setUninstConfirmArmed(false);
     setMode('root');
     setRootQuery(prevQuery);
     void runRootQuery(prevQuery);
@@ -579,7 +655,13 @@ export default function App() {
       showFeedback('Stream cancelled');
       return;
     }
-    // 3. In sub-view (split / canvas / slots) -> return to root preserving prior query
+    // 2b. Armed destructive Trash confirmation in Uninstall -> disarm safely first
+    if (mode() === 'uninstall' && uninstConfirmArmed()) {
+      setUninstConfirmArmed(false);
+      showFeedback('Trash confirmation cancelled');
+      return;
+    }
+    // 3. In sub-view (split / canvas / slots / settings / stats / uninstall) -> return to root preserving prior query
     if (mode() !== 'root') {
       exitSubViewToRoot();
       return;
@@ -624,10 +706,37 @@ export default function App() {
     }
   };
 
+  const submitSlots = async (secondary: boolean) => {
+    try {
+      const res = await api.executeRootItem(
+        slotItemId(),
+        secondary,
+        slotValues(),
+        undefined,
+      );
+      handleExecuteResponse(res);
+    } catch (err) {
+      showFeedback(String(err), true);
+    }
+  };
+
   const handleGlobalKeyDown = (e: KeyboardEvent) => {
+    if (isImeComposing(e)) return;
+
     if (e.key === 'Meta') {
-      setCmdHeld(true);
+      if (!cmdHeld() && cmdHoldTimer === undefined) {
+        cmdHoldTimer = window.setTimeout(() => {
+          cmdHoldTimer = undefined;
+          setCmdHeld(true);
+        }, CMD_HOLD_DELAY_MS);
+      }
       return;
+    }
+
+    // Cancel pending cmd-hold reveal when a quick ⌘ shortcut is pressed
+    if (e.metaKey && cmdHoldTimer !== undefined) {
+      window.clearTimeout(cmdHoldTimer);
+      cmdHoldTimer = undefined;
     }
 
     // While recording a new hotkey in Settings, let SettingsView capture all keystrokes
@@ -672,7 +781,7 @@ export default function App() {
     }
 
     // ⌘1..⌘8 quick execute in Root List (Section 5.5)
-    if (mode() === 'root' && e.metaKey && e.key >= '1' && e.key <= '8') {
+    if (mode() === 'root' && e.metaKey && !e.shiftKey && !e.altKey && e.key >= '1' && e.key <= '8') {
       e.preventDefault();
       const target = Number(e.key) - 1;
       if (target < totalRootCount()) {
@@ -727,14 +836,28 @@ export default function App() {
 
     if (mode() === 'root') {
       const count = totalRootCount();
-      if (e.metaKey && e.key === 'Backspace') {
-        const curCalc = calc();
-        const item = rootItems()[curCalc ? rootIdx() - 1 : rootIdx()];
-        if (item?.kind === 'app') {
-          e.preventDefault();
-          void openUninstallView(item.id);
-          return;
-        }
+      const sel = selectedRootItem();
+      if (e.metaKey && e.key === 'Backspace' && sel?.kind === 'app') {
+        e.preventDefault();
+        void openUninstallView(sel.id);
+        return;
+      }
+      if (e.metaKey && e.shiftKey && e.key.toLowerCase() === 'c' && sel?.kind === 'app') {
+        e.preventDefault();
+        void runDirectSecondaryAction('root', sel.id, 'copy_path');
+        return;
+      }
+      if (
+        e.metaKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'e' &&
+        sel &&
+        (sel.kind === 'prompt' || sel.kind === 'script' || sel.kind === 'snippet') &&
+        sel.id !== 'builtin:snippets'
+      ) {
+        e.preventDefault();
+        void runDirectSecondaryAction('root', sel.id, 'open_source');
+        return;
       }
       if (isDown && count > 0) {
         e.preventDefault();
@@ -747,7 +870,28 @@ export default function App() {
         void executeRootAt(rootIdx(), e.metaKey);
       }
     } else if (mode() === 'split') {
-      const count = splitItems().length;
+      const items = splitItems();
+      const count = items.length;
+      const curItem = items[splitIdx()];
+      if (curItem && splitSource() === 'clipboard') {
+        if (e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'p') {
+          e.preventDefault();
+          void runDirectSecondaryAction('clipboard', curItem.id, 'toggle_pin');
+          return;
+        }
+        if (e.metaKey && e.key === 'Backspace') {
+          e.preventDefault();
+          void runDirectSecondaryAction('clipboard', curItem.id, 'delete');
+          return;
+        }
+      }
+      if (curItem && splitSource() === 'snippets') {
+        if (e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'e') {
+          e.preventDefault();
+          void runDirectSecondaryAction('snippets', curItem.id, 'open_source');
+          return;
+        }
+      }
       if (isDown && count > 0) {
         e.preventDefault();
         setSplitIdx((i) => (i + 1) % count);
@@ -779,23 +923,25 @@ export default function App() {
 
   const handleGlobalKeyUp = (e: KeyboardEvent) => {
     if (e.key === 'Meta') {
-      setCmdHeld(false);
+      clearCmdHold();
     }
   };
 
   onMount(async () => {
     // Hard anti-WebView lock: disable browser default context menu
     const preventContext = (e: MouseEvent) => e.preventDefault();
-    const clearMeta = () => setCmdHeld(false);
     const focusInputNow = () => {
-      if (!popoverOpen() && mode() !== 'slots') {
+      if (popoverOpen()) return;
+      if (mode() === 'slots') {
+        setSlotFocusTick((t) => t + 1);
+      } else if (mode() !== 'settings' && mode() !== 'stats') {
         headerInputEl?.focus();
       }
     };
     window.addEventListener('contextmenu', preventContext);
     window.addEventListener('keydown', handleGlobalKeyDown);
     window.addEventListener('keyup', handleGlobalKeyUp);
-    window.addEventListener('blur', clearMeta);
+    window.addEventListener('blur', clearCmdHold);
     window.addEventListener('focus', focusInputNow);
 
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
@@ -811,11 +957,14 @@ export default function App() {
       applyFonts(payload.interface_font, payload.text_font);
       setFrontmostApp(payload.frontmost_app);
       setSelectionChars(payload.selection_chars);
-      setAnimState('waking');
+      clearCmdHold();
+      triggerWakeAnim();
 
       // Preserve the exact active window/view when beck was dismissed by clicking another app
       if (payload.preserve_state) {
-        void api.panelResize(desiredHeight());
+        const h = desiredHeight();
+        lastResizedHeight = h;
+        void api.panelResize(h);
         void api.panelReadyFlush().then((extra) => {
           const typed = `${payload.prebuffered}${extra}`;
           if (typed && mode() === 'root') {
@@ -824,7 +973,10 @@ export default function App() {
             void runRootQuery(next);
           }
           const focusCurrent = () => {
-            if (!popoverOpen() && mode() !== 'slots' && mode() !== 'settings') {
+            if (popoverOpen()) return;
+            if (mode() === 'slots') {
+              setSlotFocusTick((t) => t + 1);
+            } else if (mode() !== 'settings' && mode() !== 'stats') {
               headerInputEl?.focus();
             }
           };
@@ -835,6 +987,7 @@ export default function App() {
       }
 
       setPopoverOpen(false);
+      setUninstConfirmArmed(false);
       setMode('root');
 
       // Combine wake prebuffer + any characters buffered in the few ms before WebView ready
@@ -853,14 +1006,14 @@ export default function App() {
 
     const unCatalog = await onCatalogUpdated(() => {
       if (mode() === 'root') {
-        void runRootQuery(rootQuery());
+        void runRootQuery(rootQuery(), true);
       }
     });
 
     const unStream = await onStream((ev) => {
       if (ev.type === 'script_item') {
         if (mode() === 'split' && splitSource() === 'script') {
-          void runSplitQuery('script', splitQuery());
+          void runSplitQuery('script', splitQuery(), true);
         }
         return;
       }
@@ -902,6 +1055,7 @@ export default function App() {
     });
 
     // Bootstrap initial state
+    triggerWakeAnim();
     try {
       const boot = await api.getBootstrapState();
       themePref = boot.theme;
@@ -919,11 +1073,13 @@ export default function App() {
       window.removeEventListener('contextmenu', preventContext);
       window.removeEventListener('keydown', handleGlobalKeyDown);
       window.removeEventListener('keyup', handleGlobalKeyUp);
-      window.removeEventListener('blur', clearMeta);
+      window.removeEventListener('blur', clearCmdHold);
       window.removeEventListener('focus', focusInputNow);
       mediaQuery.removeEventListener('change', onThemeMedia);
       window.clearInterval(elapsedInterval);
       window.clearTimeout(feedbackTimer);
+      window.clearTimeout(cmdHoldTimer);
+      window.clearTimeout(wakeAnimTimer);
       unWake();
       unCatalog();
       unStream();
@@ -931,56 +1087,100 @@ export default function App() {
     });
   });
 
-  // Footer dynamic hints strictly following Section 6.1 table
+  // Footer dynamic hints strictly matching real keybindings (Section 6.1)
   const footerInfo = createMemo(() => {
     const m = mode();
     if (m === 'split') {
+      const count = splitItems().length;
+      const isClip = splitSource() === 'clipboard';
       return {
-        summary: `${splitItems().length} items`,
-        primary: 'Paste',
-        secondary: 'Copy Only',
+        summary: `${count} ${count === 1 ? 'item' : 'items'}`,
+        primary: count > 0 ? (isClip ? 'Paste' : 'Insert') : 'Back',
+        primaryKeycap: count > 0 ? '↵' : '⎋',
+        secondary: count > 0 ? 'Copy Only' : null,
+        secondaryKeycap: '⌘↵',
         danger: false,
       };
     }
     if (m === 'canvas') {
       const chars = canvasContent().length;
       const secs = (canvasElapsedMs() / 1000).toFixed(1);
+      const summary = `${canvasProvider()} · ${chars} chars · ${secs}s`;
+      if (canvasStreaming()) {
+        return {
+          summary,
+          primary: 'Stop',
+          primaryKeycap: '⎋',
+          secondary: null,
+          secondaryKeycap: '⌘↵',
+          danger: false,
+        };
+      }
+      if (canvasFollowup().trim().length > 0) {
+        return {
+          summary,
+          primary: 'Send',
+          primaryKeycap: '↵',
+          secondary: canvasContent().length > 0 ? 'Replace Selection' : null,
+          secondaryKeycap: '⌘↵',
+          danger: false,
+        };
+      }
       return {
-        summary: `${canvasProvider()} · ${chars} chars · ${secs}s`,
-        primary: canvasStreaming() ? 'Streaming…' : 'Copy',
-        secondary: canvasStreaming() ? null : 'Replace Selection',
+        summary,
+        primary: canvasContent().length > 0 ? 'Copy' : 'Back',
+        primaryKeycap: canvasContent().length > 0 ? '↵' : '⎋',
+        secondary: canvasContent().length > 0 ? 'Replace Selection' : null,
+        secondaryKeycap: '⌘↵',
         danger: false,
       };
     }
     if (m === 'settings') {
       return {
-        summary: `⌘, or Esc to return`,
+        summary: `⌘, or ⎋ to return`,
         primary: 'Back',
+        primaryKeycap: '⎋',
         secondary: null,
+        secondaryKeycap: '⌘↵',
         danger: false,
       };
     }
     if (m === 'stats') {
       return {
-        summary: `Esc to return · stored locally in state.db`,
+        summary: `Stored locally in state.db`,
         primary: 'Back',
+        primaryKeycap: '⎋',
         secondary: null,
+        secondaryKeycap: '⌘↵',
         danger: false,
       };
     }
     if (m === 'uninstall') {
+      const plan = uninstPlan();
+      const canTrash =
+        !!plan &&
+        !plan.is_protected &&
+        plan.items.some((i) => !!uninstChecked()[i.path]);
       return {
         summary: `${uninstApps().length} apps · Trash is reversible`,
-        primary: 'Select',
-        secondary: uninstConfirmArmed() ? 'Confirm Trash' : 'Move to Trash',
+        primary: uninstConfirmArmed() ? 'Cancel' : 'Back',
+        primaryKeycap: '⎋',
+        secondary: canTrash
+          ? uninstConfirmArmed()
+            ? 'Confirm Trash'
+            : 'Move to Trash'
+          : null,
+        secondaryKeycap: '⌘↵',
         danger: true,
       };
     }
     if (m === 'slots') {
       return {
-        summary: `Tab to cycle · ⌫ to cancel`,
+        summary: `⇥ next · ⌫ cancel`,
         primary: 'Run',
+        primaryKeycap: '↵',
         secondary: 'Copy',
+        secondaryKeycap: '⌘↵',
         danger: false,
       };
     }
@@ -992,22 +1192,173 @@ export default function App() {
         : `${frontmostApp()}`
       : 'beck';
     if (calc() && rootIdx() === 0) {
-      return { summary: ctxText, primary: 'Copy Result', secondary: 'Inject', danger: false };
+      return {
+        summary: ctxText,
+        primary: 'Copy Result',
+        primaryKeycap: '↵',
+        secondary: 'Inject',
+        secondaryKeycap: '⌘↵',
+        danger: false,
+      };
     }
     if (isPortMode()) {
+      const count = rootItems().length;
       return {
-        summary: `${rootItems().length} listening ports`,
-        primary: 'SIGTERM',
-        secondary: 'SIGKILL',
+        summary: `${count} listening ${count === 1 ? 'port' : 'ports'}`,
+        primary: count > 0 ? 'SIGTERM' : 'Clear',
+        primaryKeycap: count > 0 ? '↵' : '⎋',
+        secondary: count > 0 ? 'SIGKILL' : null,
+        secondaryKeycap: '⌘↵',
         danger: true,
       };
     }
-    const sel = rootItems()[calc() ? rootIdx() - 1 : rootIdx()];
-    if (sel?.kind === 'app') {
-      return { summary: ctxText, primary: 'Open', secondary: 'Reveal', danger: false };
+    const sel = selectedRootItem();
+    if (sel) {
+      switch (sel.kind) {
+        case 'app':
+          return {
+            summary: ctxText,
+            primary: 'Open',
+            primaryKeycap: '↵',
+            secondary: 'Reveal',
+            secondaryKeycap: '⌘↵',
+            danger: false,
+          };
+        case 'window':
+          return {
+            summary: ctxText,
+            primary: 'Tile',
+            primaryKeycap: '↵',
+            secondary: null,
+            secondaryKeycap: '⌘↵',
+            danger: false,
+          };
+        case 'snippet':
+          if (sel.id === 'builtin:snippets') {
+            return {
+              summary: ctxText,
+              primary: 'Open',
+              primaryKeycap: '↵',
+              secondary: null,
+              secondaryKeycap: '⌘↵',
+              danger: false,
+            };
+          }
+          return {
+            summary: ctxText,
+            primary: sel.arg_slots.length > 0 ? 'Fill Args' : 'Insert',
+            primaryKeycap: '↵',
+            secondary: sel.arg_slots.length > 0 ? null : 'Copy',
+            secondaryKeycap: '⌘↵',
+            danger: false,
+          };
+        case 'quicklink':
+          return {
+            summary: ctxText,
+            primary: sel.arg_slots.length > 0 ? 'Fill Args' : 'Open URL',
+            primaryKeycap: '↵',
+            secondary: sel.arg_slots.length > 0 ? null : 'Copy URL',
+            secondaryKeycap: '⌘↵',
+            danger: false,
+          };
+        case 'clipboard':
+          return {
+            summary: ctxText,
+            primary: 'Open',
+            primaryKeycap: '↵',
+            secondary: null,
+            secondaryKeycap: '⌘↵',
+            danger: false,
+          };
+        default:
+          return {
+            summary: ctxText,
+            primary: 'Run',
+            primaryKeycap: '↵',
+            secondary: null,
+            secondaryKeycap: '⌘↵',
+            danger: false,
+          };
+      }
     }
-    return { summary: ctxText, primary: 'Run', secondary: null, danger: false };
+    const fb = fallbackRows()[rootIdx()];
+    if (fb) {
+      return {
+        summary: ctxText,
+        primary: fb.kind === 'web' ? 'Search Web' : 'Ask AI',
+        primaryKeycap: '↵',
+        secondary: null,
+        secondaryKeycap: '⌘↵',
+        danger: false,
+      };
+    }
+    return {
+      summary: ctxText,
+      primary: null,
+      primaryKeycap: '↵',
+      secondary: null,
+      secondaryKeycap: '⌘↵',
+      danger: false,
+    };
   });
+
+  const handleFooterPrimary = () => {
+    const m = mode();
+    if (m === 'settings' || m === 'stats') {
+      exitSubViewToRoot();
+      return;
+    }
+    if (m === 'uninstall') {
+      void handleEsc();
+      return;
+    }
+    if (m === 'canvas') {
+      if (canvasStreaming()) {
+        void handleEsc();
+      } else if (canvasFollowup().trim().length > 0) {
+        void handleCanvasFollowup();
+      } else if (canvasContent().length > 0) {
+        void api.streamFinishAction(canvasContent(), false);
+      } else {
+        exitSubViewToRoot();
+      }
+      return;
+    }
+    if (m === 'slots') {
+      void submitSlots(false);
+      return;
+    }
+    if (m === 'split') {
+      if (splitItems().length > 0) {
+        void executeSplitAt(splitIdx(), false);
+      } else {
+        exitSubViewToRoot();
+      }
+      return;
+    }
+    if (isPortMode() && rootItems().length === 0) {
+      void handleEsc();
+      return;
+    }
+    if (totalRootCount() > 0) {
+      void executeRootAt(rootIdx(), false);
+    }
+  };
+
+  const handleFooterSecondary = () => {
+    const m = mode();
+    if (m === 'uninstall') {
+      void handleUninstallConfirm();
+    } else if (m === 'canvas' && !canvasStreaming() && canvasContent().length > 0) {
+      void api.streamFinishAction(canvasContent(), true);
+    } else if (m === 'slots') {
+      void submitSlots(true);
+    } else if (m === 'split' && splitItems().length > 0) {
+      void executeSplitAt(splitIdx(), true);
+    } else if (m === 'root' && totalRootCount() > 0) {
+      void executeRootAt(rootIdx(), true);
+    }
+  };
 
   return (
     <main
@@ -1015,6 +1366,9 @@ export default function App() {
       classList={{
         waking: animState() === 'waking',
         hiding: animState() === 'hiding',
+      }}
+      onAnimationEnd={() => {
+        if (animState() === 'waking') setAnimState('idle');
       }}
     >
       <HeaderBar
@@ -1038,6 +1392,7 @@ export default function App() {
             void runRootQuery(val);
           }
         }}
+        onBack={() => void handleEsc()}
         splitTitle={splitTitle()}
         canvasBadge={canvasBadge()}
         isStreaming={canvasStreaming()}
@@ -1050,24 +1405,13 @@ export default function App() {
         slotNames={slotNames()}
         slotValues={slotValues()}
         focusedSlotIdx={focusedSlotIdx()}
+        slotFocusTick={slotFocusTick()}
         onSlotFocus={setFocusedSlotIdx}
         onSlotChange={(name, val) =>
           setSlotValues((prev) => ({ ...prev, [name]: val }))
         }
         onSlotExitBack={exitSubViewToRoot}
-        onSlotSubmit={async (secondary) => {
-          try {
-            const res = await api.executeRootItem(
-              slotItemId(),
-              secondary,
-              slotValues(),
-              undefined,
-            );
-            handleExecuteResponse(res);
-          } catch (err) {
-            showFeedback(String(err), true);
-          }
-        }}
+        onSlotSubmit={(secondary) => void submitSlots(secondary)}
         inputRef={(el) => {
           headerInputEl = el;
         }}
@@ -1079,8 +1423,11 @@ export default function App() {
             calc={calc()}
             items={rootItems()}
             fallbackRows={fallbackRows()}
+            isPortMode={isPortMode()}
+            query={rootQuery()}
             selectedIndex={rootIdx()}
             cmdHeld={cmdHeld()}
+            dimmed={mode() === 'slots'}
             onSelect={setRootIdx}
             onExecuteIndex={(idx, sec) => void executeRootAt(idx, sec)}
           />
@@ -1093,6 +1440,10 @@ export default function App() {
             preview={splitPreview()}
             onSelect={setSplitIdx}
             onExecute={(idx, copyOnly) => void executeSplitAt(idx, copyOnly)}
+            onCopyColor={(fmt) => {
+              const id = splitItems()[splitIdx()]?.id;
+              if (id) void runDirectSecondaryAction(splitSource(), id, `copy_color:${fmt}`);
+            }}
             previewScrollRef={(el) => {
               previewScrollEl = el;
             }}
@@ -1104,6 +1455,12 @@ export default function App() {
             settings={settings()}
             onUpdate={(patch) => void handleSettingsUpdate(patch)}
             onOpenConfigFile={() => void api.openConfigFile()}
+            onCopyConfigPath={() => {
+              void api
+                .copyTextSilent(settings().config_path)
+                .then(() => showFeedback('Copied config path'))
+                .catch((err) => showFeedback(String(err), true));
+            }}
             onRecordingChange={setRecordingHotkey}
           />
         </Show>
@@ -1135,6 +1492,7 @@ export default function App() {
               setUninstConfirmArmed(false);
               setUninstChecked((prev) => ({ ...prev, [path]: !prev[path] }));
             }}
+            onToggleAll={handleUninstallToggleAll}
             onRequestUninstall={() => void handleUninstallConfirm()}
             previewScrollRef={(el) => {
               previewScrollEl = el;
@@ -1147,6 +1505,8 @@ export default function App() {
             content={canvasContent()}
             isStreaming={canvasStreaming()}
             errorMessage={canvasError()}
+            onRetry={() => void handleCanvasRetry(true)}
+            onOpenSettings={() => void openSettingsView()}
             scrollRef={(el) => {
               canvasScrollEl = el;
             }}
@@ -1159,14 +1519,29 @@ export default function App() {
         contextSummary={footerInfo().summary}
         feedback={feedback()}
         primaryLabel={footerInfo().primary}
+        primaryKeycap={footerInfo().primaryKeycap}
         secondaryLabel={footerInfo().secondary}
+        secondaryKeycap={footerInfo().secondaryKeycap}
         secondaryDanger={footerInfo().danger}
-        showRetry={mode() === 'canvas' && !canvasStreaming()}
+        showRetry={mode() === 'canvas' && !canvasStreaming() && !canvasPromptId().startsWith('script:')}
+        canShowActions={canShowActions()}
+        onPrimary={handleFooterPrimary}
+        onSecondary={handleFooterSecondary}
+        onRetry={() => void handleCanvasRetry(true)}
+        onToggleActions={() => {
+          if (popoverOpen()) {
+            setPopoverOpen(false);
+            queueMicrotask(() => headerInputEl?.focus());
+          } else {
+            void openActionPopover();
+          }
+        }}
       />
 
       <ActionPopover
         open={popoverOpen()}
         actions={popoverActions()}
+        currentAlias={currentSelectedAlias()}
         onExecute={(act, extra) => void handleSecondaryAction(act, extra)}
         onClose={() => {
           setPopoverOpen(false);

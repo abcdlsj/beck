@@ -91,6 +91,7 @@ export const api = {
   panelReadyFlush: () => invoke<string>('panel_ready_flush'),
   setPanelTheme: (dark: boolean) => invoke<void>('set_panel_theme', { dark }),
   openConfigFile: () => invoke<void>('open_config_file'),
+  copyTextSilent: (text: string) => invoke<void>('copy_text_silent', { text }),
   getSettings: () => invoke<SettingsSnapshot>('get_settings'),
   updateSettings: (patch: SettingsPatch) => invoke<SettingsSnapshot>('update_settings', { patch }),
   getUsageStats: (year: number | null) => invoke<UsageStatsReport>('get_usage_stats', { year }),
