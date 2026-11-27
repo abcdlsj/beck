@@ -1,15 +1,16 @@
 /**
- * Builds the beck app icon SVGs and renders all macOS Tauri icon assets.
+ * Builds the Beck app icon SVGs and renders all macOS Tauri icon assets.
  *
- * Shared family language with kip, hark, gaze, zoet, and quiet:
+ * Fuses the precision-machined slab geometry of kip/hark/gaze/zoet/quiet with
+ * Beck's beckoning flick + fingertip dot motif on a radiant Raycast-inspired coral plate:
  *   - macOS body: 824x824 superellipse (n=5) on a 1024 canvas, 100 px safe margin
- *   - one monochrome luminous glyph, nothing else on the plate
- *   - top-left studio lighting, soft lift shadow, and optical 3-tier sizing (>32, 32, 16 px)
- *
- * Distinct beck identity:
- *   - Plate: brighter anodized Horizon Slate (#566E8C -> #3E526A -> #2D3D52) with whisper rim highlight
- *   - Glyph: a single ultra-slender calligraphic beckoning arc (一撇 ⌄ 上挑) flowing
- *     effortlessly into a suspended fingertip dot — embodying "at one's beck and call".
+ *   - Plate: radiant Brighter Raycast Coral radial gradient (#FF786E -> #FA4A52 -> #D62439)
+ *     with crisp inner top-light rim highlight
+ *   - Glyph: two interlocking precision-milled blades cleaved by a crisp diagonal crease
+ *     forming a poised beckon flick (一撇 ⌄ 上挑), crowned by a luminous fingertip dot
+ *     aligned on the rising blade's axis
+ *   - Optical 3-tier sizing: machined warm-pearl metal (>32 px), crisp flat white (32 px),
+ *     and widened-slit flat white (16 px)
  *
  * Usage:
  *   node assets/icon/generate.mjs             # generate SVGs + render src-tauri/icons assets
@@ -26,28 +27,52 @@ const C = 512; // canvas center
 const PLATE_A = 412; // superellipse half-size => 100 px safe margin
 const PLATE_N = 5;
 
-// Brighter anodized Horizon Slate plate (lifted from family obsidian #141416)
-const PLATE_TOP = "#566E8C";
-const PLATE_MID = "#3E526A";
-const PLATE_BOT = "#2D3D52";
-const GLYPH_FLAT = "#FAF9F6";
+// Radiant Raycast-style bright coral-crimson plate
+const PLATE_TOP = "#FF786E";
+const PLATE_MID = "#FA4A52";
+const PLATE_BOT = "#D62439";
+const PLATE_FLAT = "#F44650";
+const SHADOW_COLOR = "#6B0B19";
 
-// Optical centering offset for the beckoning arc + fingertip dot
-const OPTICAL_X = 8;
-const OPTICAL_Y = 34;
+// Optical geometry for the cleaved machined beckon (一撇 ⌄ 上挑 + 指尖圆点)
+const LARGE_SPEC = {
+  apex: [460, 756],
+  thick: 108,
+  gap: 42,
+  lLen: 334,
+  rLen: 406,
+  dotOffset: 112,
+  dotR: 54,
+  rOuter: 24,
+  rCut: 20,
+  rElbow: 28,
+};
 
-// Sculpted calligraphic stroke widths at 1024 canvas (poised entry -> fuller nadir -> clean lifted tip)
-const STROKE_BASE = 46;
-const STROKE_SWELL = 24;
-const STROKE_TIP_BIAS = 6;
-const DOT_RADIUS = 42;
-const DOT_PUSH = 14; // breathing room along the upward flick tangent for the thicker stroke
+const FLAT_SPEC = {
+  apex: [460, 756],
+  thick: 112,
+  gap: 54,
+  lLen: 336,
+  rLen: 404,
+  dotOffset: 118,
+  dotR: 58,
+  rOuter: 24,
+  rCut: 20,
+  rElbow: 28,
+};
 
-// Small-size optical tuning so the arc and fingertip dot stay crisp on 32 px and 16 px grids
-const FLAT_SCALE_W = 1.14;
-const FLAT_DOT_PUSH = 20;
-const SMALL_SCALE_W = 1.26;
-const SMALL_DOT_PUSH = 28; // extra tangent air gap at 16 px so the dot never kisses the flick tip
+const SMALL_SPEC = {
+  apex: [460, 760],
+  thick: 118,
+  gap: 70,
+  lLen: 344,
+  rLen: 396,
+  dotOffset: 132,
+  dotR: 64,
+  rOuter: 20,
+  rCut: 16,
+  rElbow: 24,
+};
 // ---------------------------------------------------------------------------
 
 const iconDir = dirname(fileURLToPath(import.meta.url));
@@ -56,6 +81,7 @@ const tauriIconsDir = join(repoRoot, "src-tauri", "icons");
 const svgOnly = process.argv.includes("--svg-only");
 
 const fmt = (n) => n.toFixed(2);
+const pt = ([x, y]) => `${fmt(x)} ${fmt(y)}`;
 
 /** macOS body: 824x824 superellipse (n=5) centered on the canvas, 100 px safe margin. */
 function squircle(steps = 720, digits = 2) {
@@ -71,143 +97,146 @@ function squircle(steps = 720, digits = 2) {
   return `M${pts.join("L")}Z`;
 }
 
-function cubicPt(p0, p1, p2, p3, t) {
-  const u = 1 - t;
-  return [
-    u ** 3 * p0[0] + 3 * u ** 2 * t * p1[0] + 3 * u * t ** 2 * p2[0] + t ** 3 * p3[0],
-    u ** 3 * p0[1] + 3 * u ** 2 * t * p1[1] + 3 * u * t ** 2 * p2[1] + t ** 3 * p3[1],
-  ];
-}
-
-function cubicDeriv(p0, p1, p2, p3, t) {
-  const u = 1 - t;
-  return [
-    3 * u ** 2 * (p1[0] - p0[0]) + 6 * u * t * (p2[0] - p1[0]) + 3 * t ** 2 * (p3[0] - p2[0]),
-    3 * u ** 2 * (p1[1] - p0[1]) + 6 * u * t * (p2[1] - p1[1]) + 3 * t ** 2 * (p3[1] - p2[1]),
-  ];
+function intersect(p, dp, q, dq) {
+  const det = dp[0] * dq[1] - dp[1] * dq[0];
+  const t = ((q[0] - p[0]) * dq[1] - (q[1] - p[1]) * dq[0]) / det;
+  return [p[0] + t * dp[0], p[1] + t * dp[1]];
 }
 
 /**
- * Expands a multi-segment cubic Bezier centerline into a smooth closed polygon
- * with subtle calligraphic taper and explicit outward semicircular end caps.
+ * Rounds every corner of a clockwise polygon with true circular SVG elliptical arcs,
+ * supporting per-vertex radii and safe clamping on short edges.
  */
-function taperedStrokePath(segments, widthFn, stepsPerSeg = 72) {
-  const samples = [];
-  const totalSegs = segments.length;
-  for (let s = 0; s < totalSegs; s++) {
-    const [p0, p1, p2, p3] = segments[s];
-    const startI = s === 0 ? 0 : 1;
-    for (let i = startI; i <= stepsPerSeg; i++) {
-      const localT = i / stepsPerSeg;
-      const globalT = (s + localT) / totalSegs;
-      const p = cubicPt(p0, p1, p2, p3, localT);
-      const d = cubicDeriv(p0, p1, p2, p3, localT);
-      const len = Math.hypot(d[0], d[1]) || 1;
-      const nx = -d[1] / len;
-      const ny = d[0] / len;
-      const r = widthFn(globalT) / 2;
-      samples.push({ p, n: [nx, ny], r });
-    }
-  }
-
-  const left = samples.map(({ p, n, r }) => [p[0] + n[0] * r, p[1] + n[1] * r]);
-  const right = samples.map(({ p, n, r }) => [p[0] - n[0] * r, p[1] - n[1] * r]);
-
-  const capArc = (center, startAngle, endAngle, r, steps = 18) => {
-    const pts = [];
-    for (let i = 1; i < steps; i++) {
-      const a = startAngle + ((endAngle - startAngle) * i) / steps;
-      pts.push([center[0] + Math.cos(a) * r, center[1] + Math.sin(a) * r]);
-    }
-    return pts;
+function filletedPolygon(pts, radii) {
+  const n = pts.length;
+  const dist = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const unit = (from, to) => {
+    const d = dist(from, to);
+    return [(to[0] - from[0]) / d, (to[1] - from[1]) / d, d];
   };
 
-  const last = samples[samples.length - 1];
-  const endLeftA = Math.atan2(last.n[1], last.n[0]);
-  const endCap = capArc(last.p, endLeftA, endLeftA - Math.PI, last.r, 18);
+  const corners = [];
+  for (let i = 0; i < n; i++) {
+    const prev = pts[(i + n - 1) % n];
+    const curr = pts[i];
+    const next = pts[(i + 1) % n];
+    const [u1x, u1y, d1] = unit(curr, prev);
+    const [u2x, u2y, d2] = unit(curr, next);
+    const cosTheta = Math.max(-1, Math.min(1, u1x * u2x + u1y * u2y));
+    const halfTheta = Math.acos(cosTheta) / 2;
+    const tanHalf = Math.tan(halfTheta);
+    const cross = u1x * u2y - u1y * u2x;
+    const targetR = Array.isArray(radii) ? radii[i] : radii;
+    const maxTangent = Math.min(d1, d2) * 0.44;
+    const tangent = Math.min(targetR / tanHalf, maxTangent);
+    const actualR = tangent * tanHalf;
+    const sweep = cross < 0 ? 1 : 0;
+    corners.push({
+      p1: [curr[0] + u1x * tangent, curr[1] + u1y * tangent],
+      p2: [curr[0] + u2x * tangent, curr[1] + u2y * tangent],
+      r: actualR,
+      sweep,
+    });
+  }
 
-  const first = samples[0];
-  const startRightA = Math.atan2(-first.n[1], -first.n[0]);
-  const startCap = capArc(first.p, startRightA, startRightA - Math.PI, first.r, 18);
-
-  const ring = [...left, ...endCap, ...right.slice().reverse(), ...startCap];
-  return `M${ring.map(([x, y]) => `${fmt(x)} ${fmt(y)}`).join("L")}Z`;
+  let d = `M${pt(corners[0].p1)}`;
+  for (let i = 0; i < n; i++) {
+    const c = corners[i];
+    const next = corners[(i + 1) % n];
+    d += `A${fmt(c.r)} ${fmt(c.r)} 0 0 ${c.sweep} ${pt(c.p2)}L${pt(next.p1)}`;
+  }
+  return `${d}Z`;
 }
 
-function buildBeckon({ scaleW = 1, dotPush = DOT_PUSH } = {}) {
-  const shift = ([x, y]) => [x + OPTICAL_X, y + OPTICAL_Y];
-  const segs = [
-    [shift([254, 468]), shift([312, 530]), shift([366, 622]), shift([436, 632])],
-    [shift([436, 632]), shift([514, 644]), shift([596, 522]), shift([664, 398])],
-  ];
-  const arc = taperedStrokePath(
-    segs,
-    (t) => (STROKE_BASE + STROKE_SWELL * Math.sin(Math.PI * t) + STROKE_TIP_BIAS * t) * scaleW,
-  );
+function buildCleavedBeckon({ apex, thick, gap, lLen, rLen, dotOffset, dotR, rOuter, rCut, rElbow }) {
+  // Left descending heel blade (45 deg up-left from apex)
+  const lux = -Math.SQRT1_2;
+  const luy = -Math.SQRT1_2;
+  const lnx = -luy;
+  const lny = lux;
 
-  // Align fingertip dot along the upward flick tangent
-  const tip = shift([664, 398]);
-  const baseDot = shift([718, 304]);
-  const vx = baseDot[0] - tip[0];
-  const vy = baseDot[1] - tip[1];
-  const vLen = Math.hypot(vx, vy) || 1;
-  const dot = [
-    baseDot[0] + (vx / vLen) * dotPush,
-    baseDot[1] + (vy / vLen) * dotPush,
-    DOT_RADIUS * Math.sqrt(scaleW),
-  ];
+  // Right soaring flick blade (~55.5 deg up-right from apex)
+  const rux = 0.566;
+  const ruy = -0.824;
+  const rnx = ruy;
+  const rny = -rux;
 
-  return { arc, dot };
+  // Soaring leading blade (includes bottom elbow apex)
+  const rTipOut = [apex[0] + rux * rLen, apex[1] + ruy * rLen];
+  const rTipIn = [rTipOut[0] + rnx * thick, rTipOut[1] + rny * thick];
+  const rInnerCorner = intersect(rTipIn, [-rux, -ruy], apex, [lux, luy]);
+  const rightPoly = [rTipIn, rTipOut, apex, rInnerCorner];
+
+  // Trailing descending heel blade separated by crisp parallel slit `gap`
+  const cutOrigin = [rTipIn[0] + rnx * gap, rTipIn[1] + rny * gap];
+  const lTipOut = [apex[0] + lux * lLen, apex[1] + luy * lLen];
+  const lTipIn = [lTipOut[0] + lnx * thick, lTipOut[1] + lny * thick];
+  const lCutOut = intersect(cutOrigin, [rux, ruy], apex, [lux, luy]);
+  const lCutIn = intersect(cutOrigin, [rux, ruy], lTipIn, [lux, luy]);
+  const leftPoly = [lTipOut, lTipIn, lCutIn, lCutOut];
+
+  // Fingertip dot aligned cleanly along the centerline of the soaring flick blade
+  const rMidTip = [(rTipOut[0] + rTipIn[0]) / 2, (rTipOut[1] + rTipIn[1]) / 2];
+  const dot = [rMidTip[0] + rux * dotOffset, rMidTip[1] + ruy * dotOffset, dotR];
+
+  return {
+    left: filletedPolygon(leftPoly, [rOuter, rOuter, rCut, rCut]),
+    right: filletedPolygon(rightPoly, [rOuter, rOuter, rElbow, rCut]),
+    dot,
+  };
 }
 
 const SQ = squircle(720, 2);
-const large = buildBeckon({ scaleW: 1, dotPush: DOT_PUSH });
-const flat = buildBeckon({ scaleW: FLAT_SCALE_W, dotPush: FLAT_DOT_PUSH });
-const small = buildBeckon({ scaleW: SMALL_SCALE_W, dotPush: SMALL_DOT_PUSH });
+const large = buildCleavedBeckon(LARGE_SPEC);
+const flat = buildCleavedBeckon(FLAT_SPEC);
+const small = buildCleavedBeckon(SMALL_SPEC);
 
 const metalSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <!-- Generated by assets/icon/generate.mjs; edit the script, not this file. -->
   <defs>
-    <radialGradient id="plate" cx="0.30" cy="0.16" r="0.95">
+    <radialGradient id="plate" cx="0.28" cy="0.14" r="0.96">
       <stop offset="0%" stop-color="${PLATE_TOP}"/>
-      <stop offset="52%" stop-color="${PLATE_MID}"/>
+      <stop offset="48%" stop-color="${PLATE_MID}"/>
       <stop offset="100%" stop-color="${PLATE_BOT}"/>
     </radialGradient>
-    <linearGradient id="arc-grad" x1="0.15" y1="0" x2="0.85" y2="1">
+    <linearGradient id="slab-0" x1="0.15" y1="0" x2="0.85" y2="1">
       <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#E8EDF4"/>
+      <stop offset="1" stop-color="#EDD8D9"/>
     </linearGradient>
-    <linearGradient id="dot-grad" x1="0.15" y1="0" x2="0.85" y2="1">
+    <linearGradient id="slab-1" x1="0.15" y1="0" x2="0.85" y2="1">
       <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#FAFBFD"/>
+      <stop offset="1" stop-color="#FFF8F8"/>
     </linearGradient>
     <filter id="lift" x="-25%" y="-25%" width="150%" height="160%">
-      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000" flood-opacity="0.36"/>
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="${SHADOW_COLOR}" flood-opacity="0.42"/>
     </filter>
     <clipPath id="plate-clip"><path d="${SQ}"/></clipPath>
   </defs>
   <path d="${SQ}" fill="url(#plate)"/>
-  <path d="${SQ}" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="3" clip-path="url(#plate-clip)"/>
+  <path d="${SQ}" fill="none" stroke="#FFFFFF" stroke-opacity="0.30" stroke-width="3.5" clip-path="url(#plate-clip)"/>
   <g filter="url(#lift)">
-    <path d="${large.arc}" fill="url(#arc-grad)"/>
-    <circle cx="${fmt(large.dot[0])}" cy="${fmt(large.dot[1])}" r="${fmt(large.dot[2])}" fill="url(#dot-grad)"/>
+    <path d="${large.left}" fill="url(#slab-0)"/>
+    <path d="${large.right}" fill="url(#slab-1)"/>
+    <circle cx="${fmt(large.dot[0])}" cy="${fmt(large.dot[1])}" r="${fmt(large.dot[2])}" fill="url(#slab-1)"/>
   </g>
 </svg>
 `;
 
 const flatSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <!-- Generated by assets/icon/generate.mjs; edit the script, not this file. -->
-  <path d="${SQ}" fill="${PLATE_MID}"/>
-  <path d="${flat.arc}" fill="${GLYPH_FLAT}"/>
-  <circle cx="${fmt(flat.dot[0])}" cy="${fmt(flat.dot[1])}" r="${fmt(flat.dot[2])}" fill="${GLYPH_FLAT}"/>
+  <path d="${SQ}" fill="${PLATE_FLAT}"/>
+  <path d="${flat.left}" fill="#FFFFFF"/>
+  <path d="${flat.right}" fill="#FFFFFF"/>
+  <circle cx="${fmt(flat.dot[0])}" cy="${fmt(flat.dot[1])}" r="${fmt(flat.dot[2])}" fill="#FFFFFF"/>
 </svg>
 `;
 
 const smallSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <!-- Generated by assets/icon/generate.mjs; edit the script, not this file. -->
-  <path d="${SQ}" fill="${PLATE_MID}"/>
-  <path d="${small.arc}" fill="${GLYPH_FLAT}"/>
-  <circle cx="${fmt(small.dot[0])}" cy="${fmt(small.dot[1])}" r="${fmt(small.dot[2])}" fill="${GLYPH_FLAT}"/>
+  <path d="${SQ}" fill="${PLATE_FLAT}"/>
+  <path d="${small.left}" fill="#FFFFFF"/>
+  <path d="${small.right}" fill="#FFFFFF"/>
+  <circle cx="${fmt(small.dot[0])}" cy="${fmt(small.dot[1])}" r="${fmt(small.dot[2])}" fill="#FFFFFF"/>
 </svg>
 `;
 
