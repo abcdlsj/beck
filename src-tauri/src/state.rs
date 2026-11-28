@@ -6,7 +6,7 @@ use beck_core::catalog::{CatalogEntry, CatalogKind, CatalogPayload, ProjectedIte
 use beck_core::color::{ParsedColor, parse_color};
 use beck_core::config::{
     ConfigWatcher, LoadedWorkspaceConfig, PromptDef, PromptInputSource, PromptOutputMode,
-    ScriptMode,
+    ScriptMode, SyncMode,
 };
 use beck_core::db::{
     ClipboardEntry, ClipboardKind, StateDb, UsageEventInput, UsageStatsReport, format_bytes,
@@ -23,9 +23,9 @@ use beck_platform::MacPlatform;
 use beck_platform::apps::AppDirectoryWatcher;
 use beck_platform::clipboard::{CapturedClipboard, ClipboardMonitor};
 use beck_platform::event_tap::{EventTapState, GlobalEventTap};
-use beck_sync::crypto::{KEY_LEN, generate_random_key};
-use beck_sync::git_sync::{GitSyncDebouncer, run_git_sync_once};
-use beck_sync::s3_sync::S3SyncEngine;
+use beck_sync::crypto::{KEY_LEN, create_kdf_metadata, derive_and_verify_key};
+use beck_sync::git_sync::{GitSyncDebouncer, GitSyncOutcome};
+use beck_sync::s3_sync::{S3Client, S3Credentials, S3SyncEngine};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -81,6 +81,35 @@ pub struct SettingsPatch {
     pub hotkey: Option<String>,
     pub shuangpin_scheme: Option<String>,
     pub retention_days: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncStatusSnapshot {
+    pub mode: String,
+    pub device_id: String,
+    pub last_sync_ms: Option<u64>,
+    pub last_error: Option<String>,
+    pub git_remote: String,
+    pub git_branch: String,
+    pub git_repo_initialized: bool,
+    pub s3_endpoint: String,
+    pub s3_region: String,
+    pub s3_bucket: String,
+    pub s3_prefix: String,
+    pub s3_has_credentials: bool,
+    pub s3_has_master_key: bool,
+    pub s3_pending_ops: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncConfigPatch {
+    pub mode: Option<String>,
+    pub git_remote: Option<String>,
+    pub git_branch: Option<String>,
+    pub s3_endpoint: Option<String>,
+    pub s3_region: Option<String>,
+    pub s3_bucket: Option<String>,
+    pub s3_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,6 +236,16 @@ pub struct BeckDaemon {
     pub last_prompt_input: RwLock<HashMap<String, String>>,
     pub event_tap_state: RwLock<Option<Arc<EventTapState>>>,
     pub git_debouncer: RwLock<Option<GitSyncDebouncer>>,
+    s3_sync_lock: Arc<tokio::sync::Mutex<()>>,
+    s3_push_notify: Arc<tokio::sync::Notify>,
+    cached_s3_engine: RwLock<Option<Arc<S3SyncEngine>>>,
+    s3_last_pull_at: Mutex<std::time::Instant>,
+    s3_consecutive_failures: std::sync::atomic::AtomicU32,
+    git_suppress_watcher_until_ms: Arc<std::sync::atomic::AtomicU64>,
+    git_last_sync_ms: Mutex<Option<u64>>,
+    git_last_error: Mutex<Option<String>>,
+    s3_last_sync_ms: Mutex<Option<u64>>,
+    s3_last_error: Mutex<Option<String>>,
     last_shown_at: Mutex<std::time::Instant>,
     last_wake_app_check: Mutex<std::time::Instant>,
     app_refresh_lock: Mutex<()>,
@@ -226,8 +265,8 @@ impl BeckDaemon {
         paths.seed_defaults_if_missing()?;
 
         let blobs = BlobStore::new(paths.blobs_dir())?;
-        let node_id = hostname_node_id();
-        let db = Arc::new(StateDb::open(&paths.state_db(), blobs, node_id)?);
+        // Empty hint generates/loads a persistent unique device_id in `sync_meta`
+        let db = Arc::new(StateDb::open(&paths.state_db(), blobs, "")?);
 
         let loaded = LoadedWorkspaceConfig::load(&paths)?;
         let _ = db.prune_expired_clipboard(
@@ -274,6 +313,18 @@ impl BeckDaemon {
             last_prompt_input: RwLock::new(HashMap::new()),
             event_tap_state: RwLock::new(None),
             git_debouncer: RwLock::new(None),
+            s3_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+            s3_push_notify: Arc::new(tokio::sync::Notify::new()),
+            cached_s3_engine: RwLock::new(None),
+            s3_last_pull_at: Mutex::new(
+                std::time::Instant::now() - std::time::Duration::from_secs(3600),
+            ),
+            s3_consecutive_failures: std::sync::atomic::AtomicU32::new(0),
+            git_suppress_watcher_until_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            git_last_sync_ms: Mutex::new(None),
+            git_last_error: Mutex::new(None),
+            s3_last_sync_ms: Mutex::new(None),
+            s3_last_error: Mutex::new(None),
             last_shown_at: Mutex::new(
                 std::time::Instant::now() - std::time::Duration::from_secs(10),
             ),
@@ -325,56 +376,141 @@ impl BeckDaemon {
             }
         }
 
-        // 3. Track A: 5s debounced Git auto-sync worker
+        // 3. Single-flight Git sync coordinator (active only when sync.mode == "git")
         {
-            let d = Arc::clone(self);
+            let d_cfg = Arc::clone(self);
+            let d_before = Arc::clone(self);
+            let d_after = Arc::clone(self);
             let handle = app_handle.clone();
             let debouncer = GitSyncDebouncer::spawn(
                 &self.rt,
                 self.paths.config_dir.clone(),
-                Arc::new(move || d.workspace.read().config.sync.git.clone()),
-                move |res| match res {
+                Arc::new(move || {
+                    let sync = &d_cfg.workspace.read().config.sync;
+                    let mut g = sync.git.clone();
+                    g.enabled = sync.effective_mode() == SyncMode::Git;
+                    g
+                }),
+                move || {
+                    d_before.suppress_config_watcher(4000);
+                },
+                move |res: Result<GitSyncOutcome>, manual: bool| match res {
                     Ok(out) => {
-                        let _ = handle.emit(
-                            "beck:feedback",
-                            FooterFeedbackEvent {
-                                message: out.summary,
-                                is_error: false,
-                            },
-                        );
+                        *d_after.git_last_sync_ms.lock() = Some(beck_core::hlc::current_unix_ms());
+                        *d_after.git_last_error.lock() = None;
+                        if out.pulled {
+                            d_after.suppress_config_watcher(2000);
+                            let _ = d_after.reload_workspace_config();
+                            let _ = handle.emit("beck:catalog-updated", ());
+                        }
+                        if manual || out.committed || out.pulled {
+                            let _ = handle.emit(
+                                "beck:feedback",
+                                FooterFeedbackEvent {
+                                    message: out.summary,
+                                    is_error: false,
+                                },
+                            );
+                        }
                     }
                     Err(err) => {
-                        let _ = handle.emit(
-                            "beck:feedback",
-                            FooterFeedbackEvent {
-                                message: format!("Git sync: {err}"),
-                                is_error: true,
-                            },
-                        );
+                        let msg = err.to_string();
+                        *d_after.git_last_error.lock() = Some(msg.clone());
+                        if manual {
+                            let _ = handle.emit(
+                                "beck:feedback",
+                                FooterFeedbackEvent {
+                                    message: format!("Git sync: {msg}"),
+                                    is_error: true,
+                                },
+                            );
+                        } else {
+                            tracing::warn!("Background Git sync failed: {msg}");
+                        }
                     }
                 },
             );
             *self.git_debouncer.write() = Some(debouncer);
         }
 
+        // 3b. All-in-One S3 / R2 E2EE sync workers (active only when sync.mode == "s3")
+        {
+            let d_push = Arc::clone(self);
+            let handle_push = app_handle.clone();
+            self.rt.spawn(async move {
+                loop {
+                    d_push.s3_push_notify.notified().await;
+                    let debounce = d_push
+                        .workspace
+                        .read()
+                        .config
+                        .sync
+                        .s3
+                        .push_debounce_secs
+                        .max(1);
+                    loop {
+                        tokio::select! {
+                            _ = d_push.s3_push_notify.notified() => continue,
+                            _ = tokio::time::sleep(std::time::Duration::from_secs(debounce)) => break,
+                        }
+                    }
+                    if d_push.sync_mode() != SyncMode::S3 {
+                        continue;
+                    }
+                    d_push
+                        .run_s3_sync_internal(Some(handle_push.clone()), false)
+                        .await;
+                }
+            });
+
+            let d_pull = Arc::clone(self);
+            let handle_pull = app_handle.clone();
+            self.rt.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                loop {
+                    let (is_s3, interval) = {
+                        let sync = &d_pull.workspace.read().config.sync;
+                        (
+                            sync.effective_mode() == SyncMode::S3,
+                            sync.s3.pull_interval_secs.max(30),
+                        )
+                    };
+                    if is_s3 {
+                        d_pull
+                            .run_s3_sync_internal(Some(handle_pull.clone()), false)
+                            .await;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+                }
+            });
+        }
+
         // 4. Config directory hot-reload watcher (~/.config/beck/)
         {
             let d = Arc::clone(self);
             let handle = app_handle.clone();
-            if let Ok(watcher) = ConfigWatcher::start(&self.paths.config_dir, move || {
-                if d.reload_workspace_config().is_ok() {
-                    if let Some(ref deb) = *d.git_debouncer.read() {
-                        deb.schedule_sync();
+            if let Ok(watcher) =
+                ConfigWatcher::start(&self.paths.config_dir, move |affects_synced_files| {
+                    if d.reload_workspace_config().is_ok() {
+                        let now_ms = beck_core::hlc::current_unix_ms();
+                        let suppressed = now_ms
+                            <= d.git_suppress_watcher_until_ms
+                                .load(std::sync::atomic::Ordering::Acquire);
+                        if affects_synced_files && !suppressed {
+                            d.schedule_config_sync();
+                        }
+                        if !suppressed {
+                            let _ = handle.emit(
+                                "beck:feedback",
+                                FooterFeedbackEvent {
+                                    message: "Config reloaded".into(),
+                                    is_error: false,
+                                },
+                            );
+                        }
                     }
-                    let _ = handle.emit(
-                        "beck:feedback",
-                        FooterFeedbackEvent {
-                            message: "Config reloaded".into(),
-                            is_error: false,
-                        },
-                    );
-                }
-            }) {
+                })
+            {
                 *self._config_watcher.lock() = Some(watcher);
             }
         }
@@ -421,7 +557,7 @@ impl BeckDaemon {
                         ),
                     };
                     if res.is_ok() {
-                        d.spawn_background_s3_sync(None);
+                        d.schedule_s3_push();
                     }
                 },
             );
@@ -511,6 +647,7 @@ impl BeckDaemon {
             .collect();
         *self.clipboard_blacklist.write() = blacklist;
         *self.workspace.write() = loaded;
+        self.invalidate_s3_engine();
         self.rebuild_catalog();
 
         if let Some(ref tap_state) = *self.event_tap_state.read() {
@@ -830,8 +967,8 @@ impl BeckDaemon {
             },
         );
 
-        // Background pull remote S3 incremental ops on panel wake (Section 4.4)
-        self.spawn_background_s3_sync(Some(app_handle.clone()));
+        // Throttled background pull for remote S3 incremental ops on panel wake (Section 4.4)
+        self.trigger_wake_s3_sync(app_handle.clone());
         // Background freshness check for replaced/installed apps & icons
         self.spawn_wake_app_freshness_check(app_handle.clone());
     }
@@ -1093,9 +1230,7 @@ impl BeckDaemon {
         if rebuild_needed {
             self.rebuild_catalog();
         }
-        if let Some(ref deb) = *self.git_debouncer.read() {
-            deb.schedule_sync();
-        }
+        self.schedule_config_sync();
         Ok(snapshot)
     }
 
@@ -1260,12 +1395,14 @@ impl BeckDaemon {
         // Record Frecency + Per-Query Affinity + Rich Local Usage Event
         if let Ok(rec) = self.db.record_usage(&entry.id) {
             self.search.write().update_frecency_record(rec);
+            self.schedule_s3_push();
         }
         let q_trimmed = raw_query.as_deref().unwrap_or("").trim();
         if !q_trimmed.is_empty()
             && let Ok(Some(aff)) = self.db.record_query_affinity(q_trimmed, &entry.id)
         {
             self.search.write().update_query_affinity_record(aff);
+            self.schedule_s3_push();
         }
         let matched_alias = if !q_trimmed.is_empty()
             && entry
@@ -1292,8 +1429,7 @@ impl BeckDaemon {
             CatalogPayload::OpenStats => ("open_stats", "builtin"),
             CatalogPayload::OpenUninstall => ("open_uninstall", "builtin"),
             CatalogPayload::OpenConfigFile => ("open_config", "builtin"),
-            CatalogPayload::TriggerGitSync => ("sync_git", "builtin"),
-            CatalogPayload::TriggerS3Sync => ("sync_s3", "builtin"),
+            CatalogPayload::TriggerSync => ("sync", "builtin"),
             CatalogPayload::ReloadConfig => ("reload_config", "builtin"),
             CatalogPayload::QuitApp => ("quit", "builtin"),
         };
@@ -1370,21 +1506,25 @@ impl BeckDaemon {
                     feedback: None,
                 })
             }
-            CatalogPayload::TriggerGitSync => {
-                let cfg = self.workspace.read().config.sync.git.clone();
-                let res = run_git_sync_once(&self.paths.config_dir, &cfg)?;
-                Ok(ExecuteResponse::Done {
-                    hide_panel: false,
-                    feedback: Some(res.summary),
-                })
-            }
-            CatalogPayload::TriggerS3Sync => {
-                self.spawn_background_s3_sync(Some(app_handle.clone()));
-                Ok(ExecuteResponse::Done {
-                    hide_panel: false,
-                    feedback: Some("S3 encrypted sync started".into()),
-                })
-            }
+            CatalogPayload::TriggerSync => match self.sync_mode() {
+                SyncMode::Off => Ok(ExecuteResponse::EnterSettings),
+                SyncMode::Git => {
+                    if let Some(ref deb) = *self.git_debouncer.read() {
+                        deb.trigger_now();
+                    }
+                    Ok(ExecuteResponse::Done {
+                        hide_panel: false,
+                        feedback: Some("Git sync started".into()),
+                    })
+                }
+                SyncMode::S3 => {
+                    self.spawn_s3_sync_now(Some(app_handle.clone()), true);
+                    Ok(ExecuteResponse::Done {
+                        hide_panel: false,
+                        feedback: Some("Encrypted sync started".into()),
+                    })
+                }
+            },
             CatalogPayload::Snippet(snip) => {
                 if !entry.arg_slots.is_empty() && manual_args.is_none() {
                     return Ok(ExecuteResponse::EnterInlineSlots {
@@ -2010,72 +2150,409 @@ impl BeckDaemon {
         actions
     }
 
-    fn build_s3_engine(&self) -> Result<Option<S3SyncEngine>> {
-        let cfg = self.workspace.read().config.sync.s3.clone();
-        if !cfg.enabled {
+    pub fn sync_mode(&self) -> SyncMode {
+        self.workspace.read().config.sync.effective_mode()
+    }
+
+    pub fn suppress_config_watcher(&self, duration_ms: u64) {
+        let until = beck_core::hlc::current_unix_ms().saturating_add(duration_ms);
+        self.git_suppress_watcher_until_ms
+            .store(until, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn schedule_config_sync(&self) {
+        match self.sync_mode() {
+            SyncMode::Git => {
+                if let Some(ref deb) = *self.git_debouncer.read() {
+                    deb.schedule_sync();
+                }
+            }
+            SyncMode::S3 => self.schedule_s3_push(),
+            SyncMode::Off => {}
+        }
+    }
+
+    pub fn invalidate_s3_engine(&self) {
+        *self.cached_s3_engine.write() = None;
+    }
+
+    pub fn schedule_s3_push(&self) {
+        if self.sync_mode() == SyncMode::S3 {
+            self.s3_push_notify.notify_one();
+        }
+    }
+
+    fn resolve_s3_credentials(
+        &self,
+        cfg: &beck_core::config::S3SyncConfig,
+    ) -> Result<S3Credentials> {
+        let access_key = resolve_secret_from_keychain_or_env(
+            &self.platform,
+            &cfg.access_key_keychain,
+            &cfg.access_key_env,
+        )
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "S3 Access Key not configured (save in Settings → Sync or set env {})",
+                cfg.access_key_env
+            )
+        })?;
+        let secret_key = resolve_secret_from_keychain_or_env(
+            &self.platform,
+            &cfg.secret_key_keychain,
+            &cfg.secret_key_env,
+        )
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "S3 Secret Key not configured (save in Settings → Sync or set env {})",
+                cfg.secret_key_env
+            )
+        })?;
+        Ok(S3Credentials {
+            access_key,
+            secret_key,
+        })
+    }
+
+    fn has_s3_credentials(&self, cfg: &beck_core::config::S3SyncConfig) -> bool {
+        self.resolve_s3_credentials(cfg).is_ok()
+    }
+
+    fn has_s3_master_key(&self, cfg: &beck_core::config::S3SyncConfig) -> bool {
+        matches!(
+            self.platform.keychain_get(&cfg.keychain_master_key),
+            Ok(Some(bytes)) if bytes.len() == KEY_LEN
+        )
+    }
+
+    fn get_or_build_s3_engine(&self) -> Result<Option<Arc<S3SyncEngine>>> {
+        if self.sync_mode() != SyncMode::S3 {
             return Ok(None);
         }
+        let cfg = self.workspace.read().config.sync.s3.clone();
+        if let Some(cached) = self.cached_s3_engine.read().clone() {
+            return Ok(Some(cached));
+        }
+        let creds = self.resolve_s3_credentials(&cfg)?;
         let key_bytes = match self.platform.keychain_get(&cfg.keychain_master_key)? {
             Some(bytes) if bytes.len() == KEY_LEN => bytes,
             _ => {
-                let generated = generate_random_key().to_vec();
-                self.platform
-                    .keychain_set(&cfg.keychain_master_key, &generated)?;
-                generated
+                return Err(anyhow::anyhow!(
+                    "Sync passphrase not set (open Settings → Sync to set passphrase)"
+                ));
             }
         };
         let mut key = [0u8; KEY_LEN];
         key.copy_from_slice(&key_bytes[..KEY_LEN]);
-        Ok(Some(S3SyncEngine::new(&cfg, key)?))
+        let engine = Arc::new(S3SyncEngine::new(&cfg, creds, key)?);
+        *self.cached_s3_engine.write() = Some(Arc::clone(&engine));
+        Ok(Some(engine))
     }
 
-    pub fn spawn_background_s3_sync(self: &Arc<Self>, app_handle: Option<AppHandle>) {
-        if !self.workspace.read().config.sync.s3.enabled {
+    pub fn trigger_wake_s3_sync(self: &Arc<Self>, app_handle: AppHandle) {
+        if self.sync_mode() != SyncMode::S3 {
+            return;
+        }
+        let failures = self
+            .s3_consecutive_failures
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let min_cooldown_secs = 30u64.saturating_mul(1u64 << failures.min(4));
+        {
+            let mut last = self.s3_last_pull_at.lock();
+            if last.elapsed() < std::time::Duration::from_secs(min_cooldown_secs) {
+                return;
+            }
+            *last = std::time::Instant::now();
+        }
+        self.spawn_s3_sync_now(Some(app_handle), false);
+    }
+
+    pub fn spawn_s3_sync_now(self: &Arc<Self>, app_handle: Option<AppHandle>, manual: bool) {
+        if !manual && self.sync_mode() != SyncMode::S3 {
             return;
         }
         let d = Arc::clone(self);
         self.rt.spawn(async move {
-            let res = match d.build_s3_engine() {
-                Ok(Some(engine)) => engine.sync_once(&d.db).await,
-                Ok(None) => return,
-                Err(e) => Err(e),
-            };
-            if let Some(handle) = app_handle {
-                match res {
-                    Ok(summary) => {
-                        if summary.pushed_ops > 0 || summary.pulled_ops > 0 {
-                            let _ = handle.emit(
-                                "beck:feedback",
-                                FooterFeedbackEvent {
-                                    message: format!(
-                                        "Synced ↑{} ↓{} ops",
-                                        summary.pushed_ops, summary.pulled_ops
-                                    ),
-                                    is_error: false,
-                                },
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        let _ = handle.emit(
-                            "beck:feedback",
-                            FooterFeedbackEvent {
-                                message: format!("S3 sync error: {e}"),
-                                is_error: true,
-                            },
-                        );
-                    }
-                }
-            }
+            d.run_s3_sync_internal(app_handle, manual).await;
         });
     }
 
-    async fn try_fetch_remote_blob(&self, hash: &str) -> Result<bool> {
-        let Some(engine) = self.build_s3_engine()? else {
+    async fn run_s3_sync_internal(self: &Arc<Self>, app_handle: Option<AppHandle>, manual: bool) {
+        let _guard = self.s3_sync_lock.lock().await;
+        *self.s3_last_pull_at.lock() = std::time::Instant::now();
+        self.suppress_config_watcher(4000);
+
+        let res = match self.get_or_build_s3_engine() {
+            Ok(Some(engine)) => {
+                engine
+                    .sync_once(&self.db, Some(&self.paths.config_dir))
+                    .await
+            }
+            Ok(None) => {
+                if manual {
+                    Err(anyhow::anyhow!("S3 sync is not selected"))
+                } else {
+                    return;
+                }
+            }
+            Err(e) => Err(e),
+        };
+
+        let handle = app_handle.or_else(|| self.app_handle.read().clone());
+
+        match res {
+            Ok(summary) => {
+                self.s3_consecutive_failures
+                    .store(0, std::sync::atomic::Ordering::Relaxed);
+                *self.s3_last_sync_ms.lock() = Some(beck_core::hlc::current_unix_ms());
+                *self.s3_last_error.lock() = None;
+
+                if summary.touched_config {
+                    self.suppress_config_watcher(2000);
+                    let _ = self.reload_workspace_config();
+                    if let Some(ref h) = handle {
+                        let _ = h.emit("beck:catalog-updated", ());
+                    }
+                }
+                if summary.touched_search {
+                    let mut search = self.search.write();
+                    if let Ok(aliases) = self.db.load_pinned_aliases() {
+                        search.set_pinned_aliases(aliases);
+                    }
+                    if let Ok(frec) = self.db.load_all_frecency() {
+                        search.set_frecency(frec);
+                    }
+                    if let Ok(aff) = self.db.load_all_query_affinity() {
+                        search.set_query_affinity(aff);
+                    }
+                    drop(search);
+                    if let Some(ref h) = handle {
+                        let _ = h.emit("beck:catalog-updated", ());
+                    }
+                }
+                if summary.touched_clipboard
+                    && let Some(ref h) = handle
+                {
+                    let _ = h.emit("beck:clipboard-updated", ());
+                }
+                if let Some(ref h) = handle
+                    && (manual || summary.pushed_ops > 0 || summary.pulled_ops > 0)
+                {
+                    let message = if summary.pushed_ops == 0 && summary.pulled_ops == 0 {
+                        "Sync up to date".to_string()
+                    } else {
+                        format!(
+                            "Synced ↑{} ↓{} ops",
+                            summary.pushed_ops, summary.pulled_ops
+                        )
+                    };
+                    let _ = h.emit(
+                        "beck:feedback",
+                        FooterFeedbackEvent {
+                            message,
+                            is_error: false,
+                        },
+                    );
+                }
+            }
+            Err(e) => {
+                let failures = self
+                    .s3_consecutive_failures
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    + 1;
+                let msg = e.to_string();
+                *self.s3_last_error.lock() = Some(msg.clone());
+                tracing::warn!("S3 sync failed (attempt {failures}): {msg}");
+                if let Some(ref h) = handle
+                    && (manual || failures == 1)
+                {
+                    let _ = h.emit(
+                        "beck:feedback",
+                        FooterFeedbackEvent {
+                            message: format!("Sync error: {msg}"),
+                            is_error: true,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    pub async fn try_fetch_remote_blob(&self, hash: &str) -> Result<bool> {
+        let Some(engine) = self.get_or_build_s3_engine()? else {
             return Ok(false);
         };
         engine.fetch_blob_lazy(hash, self.db.blobs()).await
     }
+
+    pub fn get_sync_status(&self) -> SyncStatusSnapshot {
+        let ws = self.workspace.read();
+        let mode = ws.config.sync.effective_mode();
+        let git = &ws.config.sync.git;
+        let s3 = &ws.config.sync.s3;
+        let (last_sync_ms, last_error) = match mode {
+            SyncMode::Git => (
+                *self.git_last_sync_ms.lock(),
+                self.git_last_error.lock().clone(),
+            ),
+            SyncMode::S3 => (
+                *self.s3_last_sync_ms.lock(),
+                self.s3_last_error.lock().clone(),
+            ),
+            SyncMode::Off => (None, None),
+        };
+        SyncStatusSnapshot {
+            mode: mode.as_str().to_string(),
+            device_id: self.db.device_id().to_string(),
+            last_sync_ms,
+            last_error,
+            git_remote: git.remote.clone(),
+            git_branch: git.branch.clone(),
+            git_repo_initialized: self.paths.config_dir.join(".git").exists(),
+            s3_endpoint: s3.endpoint.clone(),
+            s3_region: s3.region.clone(),
+            s3_bucket: s3.bucket.clone(),
+            s3_prefix: s3.prefix.clone(),
+            s3_has_credentials: self.has_s3_credentials(s3),
+            s3_has_master_key: self.has_s3_master_key(s3),
+            s3_pending_ops: self.db.pending_sync_ops_count().unwrap_or(0),
+        }
+    }
+
+    pub fn update_sync_config(
+        self: &Arc<Self>,
+        patch: SyncConfigPatch,
+    ) -> Result<SyncStatusSnapshot> {
+        {
+            let mut ws = self.workspace.write();
+            if let Some(ref mode_str) = patch.mode {
+                let next_mode = SyncMode::from_str(mode_str);
+                ws.config.sync.mode = next_mode;
+                ws.config.sync.git.enabled = next_mode == SyncMode::Git;
+                ws.config.sync.s3.enabled = next_mode == SyncMode::S3;
+            }
+            if let Some(v) = patch.git_remote {
+                let s = v.trim().to_string();
+                if !s.is_empty() {
+                    ws.config.sync.git.remote = s;
+                }
+            }
+            if let Some(v) = patch.git_branch {
+                let s = v.trim().to_string();
+                if !s.is_empty() {
+                    ws.config.sync.git.branch = s;
+                }
+            }
+            if let Some(v) = patch.s3_endpoint {
+                ws.config.sync.s3.endpoint = v.trim().to_string();
+            }
+            if let Some(v) = patch.s3_region {
+                let s = v.trim().to_string();
+                ws.config.sync.s3.region = if s.is_empty() { "auto".into() } else { s };
+            }
+            if let Some(v) = patch.s3_bucket {
+                ws.config.sync.s3.bucket = v.trim().to_string();
+            }
+            if let Some(v) = patch.s3_prefix {
+                let s = v.trim().to_string();
+                ws.config.sync.s3.prefix = if s.is_empty() { "beck/".into() } else { s };
+            }
+            ws.config.save(&self.paths.config_file())?;
+        }
+        self.invalidate_s3_engine();
+        self.s3_consecutive_failures
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        *self.git_last_error.lock() = None;
+        *self.s3_last_error.lock() = None;
+        Ok(self.get_sync_status())
+    }
+
+    pub fn save_s3_credentials(&self, access_key: &str, secret_key: &str) -> Result<String> {
+        let ak = access_key.trim();
+        let sk = secret_key.trim();
+        if ak.is_empty() || sk.is_empty() {
+            return Err(anyhow::anyhow!("Access Key and Secret Key are both required"));
+        }
+        let cfg = self.workspace.read().config.sync.s3.clone();
+        self.platform
+            .keychain_set(&cfg.access_key_keychain, ak.as_bytes())?;
+        self.platform
+            .keychain_set(&cfg.secret_key_keychain, sk.as_bytes())?;
+        self.invalidate_s3_engine();
+        self.s3_consecutive_failures
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        *self.s3_last_error.lock() = None;
+        Ok("S3 credentials saved to macOS Keychain".into())
+    }
+
+    /// Initializes or verifies the cross-device Argon2id master key against `{prefix}meta/kdf.json`
+    /// in the configured S3/R2 bucket and stores the derived 256-bit key in macOS Keychain.
+    pub async fn setup_sync_passphrase(self: &Arc<Self>, passphrase: &str) -> Result<String> {
+        let cfg = self.workspace.read().config.sync.s3.clone();
+        let creds = self.resolve_s3_credentials(&cfg)?;
+        let client = S3Client::new(&cfg, creds)?;
+
+        let (key, msg) = if let Some(existing_meta) = client.fetch_kdf_metadata(&cfg.prefix).await?
+        {
+            let derived = derive_and_verify_key(passphrase, &existing_meta)?;
+            (derived, "Passphrase verified & key saved to Keychain")
+        } else {
+            let (meta, derived) = create_kdf_metadata(passphrase)?;
+            client.put_kdf_metadata(&cfg.prefix, &meta).await?;
+            (derived, "Vault initialized & key saved to Keychain")
+        };
+
+        self.platform.keychain_set(&cfg.keychain_master_key, &key)?;
+        self.invalidate_s3_engine();
+        self.s3_consecutive_failures
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+        *self.s3_last_error.lock() = None;
+
+        if self.sync_mode() == SyncMode::S3 {
+            self.spawn_s3_sync_now(self.app_handle.read().clone(), false);
+        }
+        Ok(msg.into())
+    }
+
+    pub fn trigger_sync_now(self: &Arc<Self>) -> Result<String> {
+        let handle = self.app_handle.read().clone();
+        match self.sync_mode() {
+            SyncMode::Off => Err(anyhow::anyhow!(
+                "Sync is off — choose Git or S3 / R2 first"
+            )),
+            SyncMode::Git => {
+                if let Some(ref deb) = *self.git_debouncer.read() {
+                    deb.trigger_now();
+                }
+                Ok("Git sync started".into())
+            }
+            SyncMode::S3 => {
+                self.spawn_s3_sync_now(handle, true);
+                Ok("Encrypted sync started".into())
+            }
+        }
+    }
+}
+
+fn resolve_secret_from_keychain_or_env(
+    platform: &MacPlatform,
+    keychain_account: &str,
+    env_name: &str,
+) -> Option<String> {
+    if !keychain_account.trim().is_empty()
+        && let Ok(Some(bytes)) = platform.keychain_get(keychain_account)
+        && let Ok(s) = String::from_utf8(bytes)
+        && !s.trim().is_empty()
+    {
+        return Some(s.trim().to_string());
+    }
+    if !env_name.trim().is_empty()
+        && let Ok(val) = std::env::var(env_name)
+        && !val.trim().is_empty()
+    {
+        return Some(val.trim().to_string());
+    }
+    None
 }
 
 fn resolve_provider_api_key(
@@ -2113,16 +2590,6 @@ mod initial_reveal_tests {
         assert!(try_claim_initial_reveal(&flag));
         assert!(!try_claim_initial_reveal(&flag));
     }
-}
-
-fn hostname_node_id() -> String {
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("USER"))
-        .unwrap_or_else(|_| "mac".to_string())
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-        .take(16)
-        .collect()
 }
 
 pub fn relative_time_label(ts_ms: u64) -> String {

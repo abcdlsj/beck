@@ -57,6 +57,11 @@ impl BeckPaths {
         self.config_dir.join("config.toml")
     }
 
+    /// Optional machine-local override file (`~/.config/beck/local.toml`, gitignored).
+    pub fn local_config_file(&self) -> PathBuf {
+        self.config_dir.join("local.toml")
+    }
+
     pub fn snippets_dir(&self) -> PathBuf {
         self.config_dir.join("snippets")
     }
@@ -201,21 +206,29 @@ title = "MDN Web Docs"
 alias = "mdn"
 url_template = "https://developer.mozilla.org/en-US/search?q={{query}}"
 
+[sync]
+mode = "off" # "off" | "git" | "s3" (pick one; s3 syncs both config files and encrypted state)
+
 [sync.git]
-enabled = false
 remote = "origin"
 branch = "main"
 debounce_secs = 5
+pull_interval_secs = 300
 
 [sync.s3]
-enabled = false
 endpoint = ""
 region = "auto"
 bucket = ""
 prefix = "beck/"
+access_key_keychain = "beck-s3-access-key"
+secret_key_keychain = "beck-s3-secret-key"
 access_key_env = "BECK_S3_ACCESS_KEY"
 secret_key_env = "BECK_S3_SECRET_KEY"
 keychain_master_key = "beck-sync-master-key"
+push_debounce_secs = 5
+pull_interval_secs = 300
+max_blob_mb = 20
+oplog_retention_days = 14
 "#;
 
 const STARTER_TRANSLATE_PROMPT: &str = r#"---

@@ -6,7 +6,14 @@ import {
   onCleanup,
   onMount,
 } from 'solid-js';
-import { api, onCatalogUpdated, onFeedback, onStream, onWake } from './lib/tauri';
+import {
+  api,
+  onCatalogUpdated,
+  onClipboardUpdated,
+  onFeedback,
+  onStream,
+  onWake,
+} from './lib/tauri';
 import { isImeComposing } from './lib/ui';
 import type {
   CalcResult,
@@ -18,6 +25,8 @@ import type {
   SettingsSnapshot,
   SplitListItem,
   SplitPreviewResponse,
+  SyncConfigPatch,
+  SyncStatusSnapshot,
   UninstallAppRow,
   UninstallPlan,
   UsageStatsReport,
@@ -101,6 +110,7 @@ export default function App() {
     retention_days: 30,
     config_path: '~/.config/beck/config.toml',
   });
+  const [syncStatus, setSyncStatus] = createSignal<SyncStatusSnapshot | null>(null);
   const [recordingHotkey, setRecordingHotkey] = createSignal(false);
 
   // Local Stats & Wrapped view state
@@ -590,16 +600,66 @@ export default function App() {
     }
   };
 
+  const refreshSyncStatus = async () => {
+    try {
+      const status = await api.getSyncStatus();
+      setSyncStatus(status);
+    } catch {
+      // keep current state
+    }
+  };
+
   const openSettingsView = async () => {
     try {
-      const snap = await api.getSettings();
+      const [snap, sync] = await Promise.all([api.getSettings(), api.getSyncStatus()]);
       setSettings(snap);
+      setSyncStatus(sync);
     } catch {
       // keep current state
     }
     setSavedRootQuery(rootQuery());
     setPopoverOpen(false);
     setMode('settings');
+  };
+
+  const handleSyncConfigUpdate = async (patch: SyncConfigPatch) => {
+    try {
+      const next = await api.updateSyncConfig(patch);
+      setSyncStatus(next);
+      showFeedback('Sync settings saved');
+    } catch (err) {
+      showFeedback(String(err), true);
+    }
+  };
+
+  const handleSaveS3Credentials = async (accessKey: string, secretKey: string) => {
+    try {
+      const msg = await api.saveS3Credentials(accessKey, secretKey);
+      showFeedback(msg);
+      await refreshSyncStatus();
+    } catch (err) {
+      showFeedback(String(err), true);
+    }
+  };
+
+  const handleSetupPassphrase = async (passphrase: string) => {
+    try {
+      const msg = await api.setupSyncPassphrase(passphrase);
+      showFeedback(msg);
+      await refreshSyncStatus();
+    } catch (err) {
+      showFeedback(String(err), true);
+    }
+  };
+
+  const handleTriggerSync = async () => {
+    try {
+      const msg = await api.triggerSyncNow();
+      showFeedback(msg);
+      window.setTimeout(() => void refreshSyncStatus(), 1200);
+    } catch (err) {
+      showFeedback(String(err), true);
+    }
   };
 
   const handleSettingsUpdate = async (patch: SettingsPatch) => {
@@ -1013,6 +1073,15 @@ export default function App() {
       }
     });
 
+    const unClipboard = await onClipboardUpdated(() => {
+      if (mode() === 'split' && splitSource() === 'clipboard') {
+        void runSplitQuery('clipboard', splitQuery(), true);
+      }
+      if (mode() === 'settings') {
+        void refreshSyncStatus();
+      }
+    });
+
     const unStream = await onStream((ev) => {
       if (ev.type === 'script_item') {
         if (mode() === 'split' && splitSource() === 'script') {
@@ -1055,6 +1124,9 @@ export default function App() {
 
     const unFeedback = await onFeedback((ev) => {
       showFeedback(ev.message, ev.is_error);
+      if (mode() === 'settings') {
+        void refreshSyncStatus();
+      }
     });
 
     // Bootstrap initial state
@@ -1089,6 +1161,7 @@ export default function App() {
       window.clearTimeout(wakeAnimTimer);
       unWake();
       unCatalog();
+      unClipboard();
       unStream();
       unFeedback();
     });
@@ -1460,7 +1533,12 @@ export default function App() {
         <Show when={mode() === 'settings'}>
           <SettingsView
             settings={settings()}
+            syncStatus={syncStatus()}
             onUpdate={(patch) => void handleSettingsUpdate(patch)}
+            onUpdateSync={(patch) => void handleSyncConfigUpdate(patch)}
+            onSaveS3Credentials={(ak, sk) => handleSaveS3Credentials(ak, sk)}
+            onSetupPassphrase={(pass) => handleSetupPassphrase(pass)}
+            onTriggerSync={() => void handleTriggerSync()}
             onOpenConfigFile={() => void api.openConfigFile()}
             onCopyConfigPath={() => {
               void api

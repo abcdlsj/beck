@@ -50,8 +50,16 @@ impl PlatformApi for MacPlatform {
         clipboard::write_clipboard_text(text, false)
     }
 
+    fn write_clipboard_image(&self, png_bytes: &[u8]) -> Result<()> {
+        clipboard::write_clipboard_image(png_bytes, false)
+    }
+
     fn inject_text_at_cursor(&self, text: &str, cursor_left_steps: usize) -> Result<()> {
         selection::inject_text_at_cursor(text, cursor_left_steps)
+    }
+
+    fn inject_image_at_cursor(&self, png_bytes: &[u8]) -> Result<()> {
+        selection::inject_image_at_cursor(png_bytes)
     }
 
     fn replace_selection(&self, text: &str) -> Result<()> {

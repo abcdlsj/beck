@@ -50,7 +50,7 @@
 
 | 存储层级 | 本地目录路径 | 承载数据内容 | 存储机制与约束 | 绑定同步轨道 |
 | :---- | :---- | :---- | :---- | :---- |
-| **冷配置层** | `~/.config/<app>/` | 全局配置文件 `config.toml`、`snippets/` 短语库、`prompts/` AI 命令模板、`scripts/` 扩展脚本 | 纯文本声明式文件；内核通过文件系统监听实现毫秒级热重载；敏感密钥仅存环境变量名或 Keychain 引用名 | Git 自动变基轨道 |
+| **冷配置层** | `~/.config/<app>/` | 全局配置文件 `config.toml`（可叠加被 `.gitignore` 忽略的本机覆盖文件 `local.toml`）、`snippets/` 短语库、`prompts/` AI 命令模板、`scripts/` 扩展脚本 | 纯文本声明式文件；内核通过文件系统监听实现毫秒级热重载；敏感密钥仅存环境变量名或 Keychain 引用名 | Git 自动变基轨道 |
 | **热状态层** | `~/Library/Application Support/<app>/` | `state.db`（Frecency 肌肉记忆权重、剪贴板元数据、FTS5 全文索引、HLC 同步操作日志）与 `blobs/` 内容寻址目录 | SQLite 开启 WAL 模式；所有图片及大于 4 KB 的长文本按 BLAKE3 内容哈希落盘至 `blobs/` 子目录，确保主库长期保持数 MB 体量 | S3 / R2 端到端加密轨道 |
 | **派生缓存层** | `~/Library/Caches/<app>/` | 提取后的 `.app` 高清应用图标缓存、离线汇率表快照、远端懒加载临时文件 | 纯本地派生产物，丢失后可由内核静默重建 | 不同步 |
 
@@ -108,12 +108,14 @@ macOS 窗口必须配置为「非激活悬浮面板（`NonactivatingPanel`）」
 * `scripts/` 目录下任意赋予执行权限的 Shell、Go、Python 或二进制程序，通过文件头部的简短注释声明命令标题、触发别名、参数槽与执行模式。  
 * 脚本向标准输出每打印一行结构化 JSON 对象，面板即刻将其渲染为原生可检索列表项、右侧 Markdown 预览窗与可绑定快捷键的二级动作列表。开发一条自用工具脚本仅需十余行代码，零构建负担。
 
-## **4.4 双轨透明云同步架构**
+## **4.4 统一单选云同步架构（`Off` / `Git` / `S3 & R2` 二选一）**
 
-| 同步轨道 | 覆盖数据范围 | 冲突消解与安全机制 | 同步触发时机与资源开销 |
+同步收敛在统一的 `Settings → Cross-Device Sync` 与命令面板 `Sync Now` 单入口内，用户只需在 **Git** 与 **S3 / R2** 中二选一配置（`sync.mode = "off" | "git" | "s3"`），无需同时维护两套后端：
+
+| 同步模式 | 覆盖数据范围 | 冲突消解与安全机制 | 同步触发时机与资源开销 |
 | :---- | :---- | :---- | :---- |
-| **轨道 A：Git 纯文本同步** | `config.toml`、`prompts/`、`snippets/`、`scripts/` | 依托标准 Git 变基合并（`pull --rebase --autostash`）；配置文件不含明文密钥，可安全托管至任意私有 Git 仓库 | 文件保存后经 5 秒防抖合并，后台静默提交并推送 |
-| **轨道 B：S3 / R2 零知识加密同步** | 剪贴板历史、收藏状态、Frecency 肌肉记忆权重、`blobs/` 图片与长文本块 | 用户主密码经 `Argon2id` 派生 256 位密钥存入 macOS Keychain；增量操作日志（基于混合逻辑时钟 HLC 实现无锁最终一致）与内容哈希块均经 `XChaCha20-Poly1305` 客户端加密后直传自有存储桶 | 本地产生新操作日志后异步批量上传分片；面板唤醒时后台拉取远端增量合并；图片按需懒加载下载；每周自动将历史日志压实为加密快照 |
+| **`git`：Git 纯文本同步** | `config.toml`、`prompts/`、`snippets/`、`scripts/`（自动忽略本机专属 `local.toml`；热状态留在本地） | 单飞锁保护下的非交互式变基合并（`GIT_TERMINAL_PROMPT=0`、SSH `BatchMode`、30s 硬超时与冲突自动 `rebase --abort` 护栏）；首次推送空仓库自动跳过 pull；配置文件不含明文密钥，可安全托管至任意私有 Git 仓库 | 文件保存后经 5 秒防抖合并并防拉取回环；应用启动与后台周期自动拉取远端变更 |
+| **`s3`：S3 / R2 全量端到端加密同步（All-in-One）** | **全量同步**：冷配置（`config.toml`、`prompts/`、`snippets/`、`scripts/` 并保留脚本可执行位，跳过 `local.toml`）+ 热状态（剪贴板历史按 `content_hash` 统一标识、收藏与删除墓碑、Frecency / Query Affinity 累加计数、`blobs/` 图片与长文本块） | 通过存储桶 `meta/kdf.json` 共享随机 Salt 与加密校验块，多台 Mac 由同一用户主密码经 `Argon2id` 派生并验证相同 256 位密钥写入 macOS Keychain；S3 Access/Secret Key 优先存 macOS Keychain（环境变量回退）；持久化唯一 `device_id` 按 `oplog/<device_id>/<hlc>.enc` 独立分片并维护 per-device 游标（彻底杜绝离线乱序漏拉）与 `ListObjectsV2` 全量分页；载荷采用 `BCK2`（Deflate 压缩 + `XChaCha20-Poly1305` AAD 绑定）客户端加密直传 | 本地写入经防抖批量上传分片，大 Blob 并发上传并受体积上限与本地已传缓存保护；唤醒时节流/退避拉取并同步刷新内存检索索引、配置目录与剪贴板视图；预览与快速粘贴均支持缺失 Blob 按需懒加载；定期压实含水位游标的加密快照并清理过期旧分片与孤立 Blob |
 
 # **5\. UI 视觉设计系统（Visual Design System）**
 

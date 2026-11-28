@@ -75,6 +75,35 @@ export interface SettingsPatch {
   retention_days?: number;
 }
 
+export type SyncMode = 'off' | 'git' | 's3';
+
+export interface SyncStatusSnapshot {
+  mode: SyncMode | string;
+  device_id: string;
+  last_sync_ms: number | null;
+  last_error: string | null;
+  git_remote: string;
+  git_branch: string;
+  git_repo_initialized: boolean;
+  s3_endpoint: string;
+  s3_region: string;
+  s3_bucket: string;
+  s3_prefix: string;
+  s3_has_credentials: boolean;
+  s3_has_master_key: boolean;
+  s3_pending_ops: number;
+}
+
+export interface SyncConfigPatch {
+  mode?: SyncMode;
+  git_remote?: string;
+  git_branch?: string;
+  s3_endpoint?: string;
+  s3_region?: string;
+  s3_bucket?: string;
+  s3_prefix?: string;
+}
+
 export interface RankedStat {
   id: string;
   title: string;

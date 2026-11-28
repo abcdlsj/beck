@@ -11,6 +11,8 @@ import type {
   SplitListItem,
   SplitPreviewResponse,
   StreamEvent,
+  SyncConfigPatch,
+  SyncStatusSnapshot,
   UninstallAppRow,
   UninstallPlan,
   UninstallResult,
@@ -95,6 +97,14 @@ export const api = {
   copyTextSilent: (text: string) => invoke<void>('copy_text_silent', { text }),
   getSettings: () => invoke<SettingsSnapshot>('get_settings'),
   updateSettings: (patch: SettingsPatch) => invoke<SettingsSnapshot>('update_settings', { patch }),
+  getSyncStatus: () => invoke<SyncStatusSnapshot>('get_sync_status'),
+  updateSyncConfig: (patch: SyncConfigPatch) =>
+    invoke<SyncStatusSnapshot>('update_sync_config', { patch }),
+  saveS3Credentials: (accessKey: string, secretKey: string) =>
+    invoke<string>('save_s3_credentials', { accessKey, secretKey }),
+  setupSyncPassphrase: (passphrase: string) =>
+    invoke<string>('setup_sync_passphrase', { passphrase }),
+  triggerSyncNow: () => invoke<string>('trigger_sync_now'),
   getUsageStats: (year: number | null) => invoke<UsageStatsReport>('get_usage_stats', { year }),
   exportUsageStats: (year: number | null) => invoke<string>('export_usage_stats', { year }),
   listUninstallableApps: (query: string) =>
@@ -119,4 +129,8 @@ export function onFeedback(cb: (ev: FooterFeedbackEvent) => void): Promise<Unlis
 
 export function onCatalogUpdated(cb: () => void): Promise<UnlistenFn> {
   return listen('beck:catalog-updated', () => cb());
+}
+
+export function onClipboardUpdated(cb: () => void): Promise<UnlistenFn> {
+  return listen('beck:clipboard-updated', () => cb());
 }

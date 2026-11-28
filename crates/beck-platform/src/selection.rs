@@ -1,6 +1,6 @@
 use crate::clipboard::{
     backup_pasteboard, pasteboard_change_count, read_clipboard_text, restore_pasteboard,
-    write_clipboard_text,
+    write_clipboard_image, write_clipboard_text,
 };
 use anyhow::Result;
 use std::time::Duration;
@@ -228,6 +228,26 @@ pub fn inject_text_at_cursor(text: &str, cursor_left_steps: usize) -> Result<()>
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (text, cursor_left_steps);
+        Ok(())
+    }
+}
+
+/// Anti-loop PNG image injection: writes transient PNG -> posts Cmd+V -> restores pasteboard.
+pub fn inject_image_at_cursor(png_bytes: &[u8]) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let snapshot = backup_pasteboard();
+        write_clipboard_image(png_bytes, true)?;
+        mac::post_key_chord(mac::KEY_V, true);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            restore_pasteboard(&snapshot);
+        });
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = png_bytes;
         Ok(())
     }
 }

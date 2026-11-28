@@ -2,12 +2,13 @@ mod state;
 
 use beck_core::catalog::CatalogPayload;
 use beck_core::color::parse_color;
-use beck_core::db::{UsageEventInput, UsageStatsReport};
+use beck_core::db::{ClipboardKind, UsageEventInput, UsageStatsReport};
 use beck_core::platform_api::PlatformApi;
 use beck_core::template::render_template;
 use state::{
     BeckDaemon, BootstrapState, ExecuteResponse, RootQueryResponse, SettingsPatch,
-    SettingsSnapshot, SplitListItem, SplitPreviewResponse, UninstallAppRow,
+    SettingsSnapshot, SplitListItem, SplitPreviewResponse, SyncConfigPatch, SyncStatusSnapshot,
+    UninstallAppRow,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -165,7 +166,7 @@ async fn get_split_preview(
 }
 
 #[tauri::command]
-fn execute_split_item(
+async fn execute_split_item(
     app: AppHandle,
     daemon: State<'_, Arc<BeckDaemon>>,
     source: String,
@@ -179,10 +180,18 @@ fn execute_split_item(
                 .get_clipboard_item(&item_id)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| "Clipboard entry not found".to_string())?;
-            let text = daemon
-                .db
-                .load_clipboard_full_text(&entry)
-                .map_err(|e| e.to_string())?;
+            // Lazily download synced blob from S3/R2 if pasting/copying an item from another Mac
+            if let Some(ref hash) = entry.blob_hash
+                && !daemon.db.blobs().exists(hash)
+            {
+                let fetched = daemon
+                    .try_fetch_remote_blob(hash)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if !fetched {
+                    return Err("Synced clipboard payload not available in remote storage".into());
+                }
+            }
             let _ = daemon.db.record_usage_event(UsageEventInput {
                 event_type: if copy_only {
                     "clipboard_copy"
@@ -198,6 +207,36 @@ fn execute_split_item(
                 frontmost_app: daemon.context.read().frontmost_app_name.clone(),
                 elapsed_ms: 0,
             });
+            if entry.kind == ClipboardKind::Image {
+                let hash = entry
+                    .blob_hash
+                    .as_deref()
+                    .ok_or_else(|| "Image payload missing".to_string())?;
+                let bytes = daemon
+                    .db
+                    .blobs()
+                    .get_bytes(hash)
+                    .map_err(|e| e.to_string())?;
+                daemon.hide_panel(&app);
+                if copy_only {
+                    daemon
+                        .platform
+                        .write_clipboard_image(&bytes)
+                        .map_err(|e| e.to_string())?;
+                    return Ok("Copied image".into());
+                } else {
+                    tokio::time::sleep(std::time::Duration::from_millis(45)).await;
+                    daemon
+                        .platform
+                        .inject_image_at_cursor(&bytes)
+                        .map_err(|e| e.to_string())?;
+                    return Ok("Pasted image".into());
+                }
+            }
+            let text = daemon
+                .db
+                .load_clipboard_full_text(&entry)
+                .map_err(|e| e.to_string())?;
             daemon.hide_panel(&app);
             if copy_only {
                 daemon
@@ -206,7 +245,7 @@ fn execute_split_item(
                     .map_err(|e| e.to_string())?;
                 Ok("Copied".into())
             } else {
-                std::thread::sleep(std::time::Duration::from_millis(45));
+                tokio::time::sleep(std::time::Duration::from_millis(45)).await;
                 daemon
                     .platform
                     .inject_text_at_cursor(&text, 0)
@@ -278,7 +317,7 @@ fn get_secondary_actions(
 }
 
 #[tauri::command]
-fn execute_secondary_action(
+async fn execute_secondary_action(
     app: AppHandle,
     daemon: State<'_, Arc<BeckDaemon>>,
     source: String,
@@ -287,13 +326,14 @@ fn execute_secondary_action(
     extra: Option<String>,
 ) -> Result<String, String> {
     match action_id.as_str() {
-        "inject" => execute_split_item(app, daemon, source, item_id, false),
-        "copy" => execute_split_item(app, daemon, source, item_id, true),
+        "inject" => execute_split_item(app, daemon, source, item_id, false).await,
+        "copy" => execute_split_item(app, daemon, source, item_id, true).await,
         "toggle_pin" => {
             let pinned = daemon
                 .db
                 .toggle_clipboard_pin(&item_id)
                 .map_err(|e| e.to_string())?;
+            daemon.schedule_s3_push();
             Ok(if pinned { "Pinned" } else { "Unpinned" }.into())
         }
         "delete" => {
@@ -301,6 +341,7 @@ fn execute_secondary_action(
                 .db
                 .delete_clipboard_item(&item_id)
                 .map_err(|e| e.to_string())?;
+            daemon.schedule_s3_push();
             Ok("Deleted".into())
         }
         "pin_alias" => {
@@ -320,6 +361,7 @@ fn execute_secondary_action(
             if let Ok(aliases) = daemon.db.load_pinned_aliases() {
                 daemon.search.write().set_pinned_aliases(aliases);
             }
+            daemon.schedule_s3_push();
             Ok(format!("Alias pinned as '{alias}'"))
         }
         "kill_term" | "kill_force" => {
@@ -641,6 +683,46 @@ fn update_settings(
 }
 
 #[tauri::command]
+fn get_sync_status(daemon: State<'_, Arc<BeckDaemon>>) -> SyncStatusSnapshot {
+    daemon.get_sync_status()
+}
+
+#[tauri::command]
+fn update_sync_config(
+    daemon: State<'_, Arc<BeckDaemon>>,
+    patch: SyncConfigPatch,
+) -> Result<SyncStatusSnapshot, String> {
+    daemon.update_sync_config(patch).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_s3_credentials(
+    daemon: State<'_, Arc<BeckDaemon>>,
+    access_key: String,
+    secret_key: String,
+) -> Result<String, String> {
+    daemon
+        .save_s3_credentials(&access_key, &secret_key)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn setup_sync_passphrase(
+    daemon: State<'_, Arc<BeckDaemon>>,
+    passphrase: String,
+) -> Result<String, String> {
+    daemon
+        .setup_sync_passphrase(&passphrase)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn trigger_sync_now(daemon: State<'_, Arc<BeckDaemon>>) -> Result<String, String> {
+    daemon.trigger_sync_now().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_usage_stats(
     daemon: State<'_, Arc<BeckDaemon>>,
     year: Option<i32>,
@@ -783,6 +865,11 @@ pub fn run() {
             copy_text_silent,
             get_settings,
             update_settings,
+            get_sync_status,
+            update_sync_config,
+            save_s3_credentials,
+            setup_sync_passphrase,
+            trigger_sync_now,
             get_usage_stats,
             export_usage_stats,
             list_uninstallable_apps,

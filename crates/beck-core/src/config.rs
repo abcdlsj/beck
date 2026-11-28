@@ -141,11 +141,56 @@ pub struct QuicklinkDef {
     pub url_template: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncMode {
+    #[default]
+    Off,
+    Git,
+    S3,
+}
+
+impl SyncMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Git => "git",
+            Self::S3 => "s3",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "git" => Self::Git,
+            "s3" | "r2" => Self::S3,
+            _ => Self::Off,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SyncConfig {
+    pub mode: SyncMode,
     pub git: GitSyncConfig,
     pub s3: S3SyncConfig,
+}
+
+impl SyncConfig {
+    /// Resolves the single active sync backend (`off` | `git` | `s3`), seamlessly honoring
+    /// legacy `git.enabled` / `s3.enabled` configs where `mode` was not yet explicitly written.
+    pub fn effective_mode(&self) -> SyncMode {
+        if self.mode != SyncMode::Off {
+            return self.mode;
+        }
+        if self.s3.enabled {
+            SyncMode::S3
+        } else if self.git.enabled {
+            SyncMode::Git
+        } else {
+            SyncMode::Off
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,6 +200,7 @@ pub struct GitSyncConfig {
     pub remote: String,
     pub branch: String,
     pub debounce_secs: u64,
+    pub pull_interval_secs: u64,
 }
 
 impl Default for GitSyncConfig {
@@ -164,6 +210,7 @@ impl Default for GitSyncConfig {
             remote: "origin".to_string(),
             branch: "main".to_string(),
             debounce_secs: 5,
+            pull_interval_secs: 300,
         }
     }
 }
@@ -176,9 +223,15 @@ pub struct S3SyncConfig {
     pub region: String,
     pub bucket: String,
     pub prefix: String,
+    pub access_key_keychain: String,
+    pub secret_key_keychain: String,
     pub access_key_env: String,
     pub secret_key_env: String,
     pub keychain_master_key: String,
+    pub push_debounce_secs: u64,
+    pub pull_interval_secs: u64,
+    pub max_blob_mb: u64,
+    pub oplog_retention_days: u32,
 }
 
 impl Default for S3SyncConfig {
@@ -189,9 +242,15 @@ impl Default for S3SyncConfig {
             region: "auto".to_string(),
             bucket: String::new(),
             prefix: "beck/".to_string(),
+            access_key_keychain: "beck-s3-access-key".to_string(),
+            secret_key_keychain: "beck-s3-secret-key".to_string(),
             access_key_env: "BECK_S3_ACCESS_KEY".to_string(),
             secret_key_env: "BECK_S3_SECRET_KEY".to_string(),
             keychain_master_key: "beck-sync-master-key".to_string(),
+            push_debounce_secs: 5,
+            pull_interval_secs: 300,
+            max_blob_mb: 20,
+            oplog_retention_days: 14,
         }
     }
 }
@@ -276,14 +335,29 @@ pub struct LoadedWorkspaceConfig {
 impl LoadedWorkspaceConfig {
     pub fn load(paths: &BeckPaths) -> Result<Self> {
         let config_path = paths.config_file();
-        let config = if config_path.exists() {
+        let local_path = paths.local_config_file();
+
+        let mut merged_val = if config_path.exists() {
             let raw = fs::read_to_string(&config_path)
                 .with_context(|| format!("failed reading {}", config_path.display()))?;
-            toml::from_str::<BeckConfig>(&raw)
+            toml::from_str::<toml::Value>(&raw)
                 .with_context(|| format!("failed parsing {}", config_path.display()))?
         } else {
-            BeckConfig::default()
+            toml::Value::Table(toml::map::Map::new())
         };
+
+        // Optional machine-local override (`~/.config/beck/local.toml`, gitignored)
+        if local_path.exists() {
+            let raw_local = fs::read_to_string(&local_path)
+                .with_context(|| format!("failed reading {}", local_path.display()))?;
+            let local_val = toml::from_str::<toml::Value>(&raw_local)
+                .with_context(|| format!("failed parsing {}", local_path.display()))?;
+            merge_toml_values(&mut merged_val, local_val);
+        }
+
+        let config: BeckConfig = merged_val
+            .try_into()
+            .with_context(|| format!("failed deserializing {}", config_path.display()))?;
 
         let snippets = load_snippets(&paths.snippets_dir())?;
         let prompts = load_prompts(&paths.prompts_dir())?;
@@ -295,6 +369,24 @@ impl LoadedWorkspaceConfig {
             prompts,
             scripts,
         })
+    }
+}
+
+fn merge_toml_values(base: &mut toml::Value, overlay: toml::Value) {
+    match (base, overlay) {
+        (toml::Value::Table(base_tbl), toml::Value::Table(overlay_tbl)) => {
+            for (k, v) in overlay_tbl {
+                match base_tbl.get_mut(&k) {
+                    Some(existing) => merge_toml_values(existing, v),
+                    None => {
+                        base_tbl.insert(k, v);
+                    }
+                }
+            }
+        }
+        (base_slot, overlay_val) => {
+            *base_slot = overlay_val;
+        }
     }
 }
 
@@ -531,6 +623,7 @@ pub fn parse_frontmatter(raw: &str) -> (BTreeMap<String, String>, String) {
 }
 
 /// Watches `~/.config/beck/` recursively and fires callback with 150ms coalescing on edits.
+/// The callback receives `affects_synced_files`: `false` when only machine-local `local.toml` changed.
 pub struct ConfigWatcher {
     _watcher: RecommendedWatcher,
 }
@@ -538,7 +631,7 @@ pub struct ConfigWatcher {
 impl ConfigWatcher {
     pub fn start<F>(config_dir: &Path, on_change: F) -> Result<Self>
     where
-        F: Fn() + Send + Sync + 'static,
+        F: Fn(bool) + Send + Sync + 'static,
     {
         let on_change = Arc::new(on_change);
         let last_fired = Arc::new(parking_lot::Mutex::new(
@@ -547,19 +640,25 @@ impl ConfigWatcher {
         let mut watcher =
             notify::recommended_watcher(move |res: notify::Result<Event>| match res {
                 Ok(ev) => {
-                    // Ignore `.git` internal mutations to avoid hot-reload/sync loops.
-                    let is_git_internal = ev.paths.iter().all(|p| {
-                        p.components()
-                            .any(|c| c.as_os_str() == ".git")
-                    });
-                    if is_git_internal {
+                    if ev.paths.is_empty() {
                         return;
                     }
+                    // Ignore `.git` internal mutations and atomic-save `.tmp` files.
+                    let is_ignorable = ev.paths.iter().all(|p| {
+                        p.components().any(|c| c.as_os_str() == ".git")
+                            || p.extension().and_then(|s| s.to_str()) == Some("tmp")
+                    });
+                    if is_ignorable {
+                        return;
+                    }
+                    let is_local_only = ev.paths.iter().all(|p| {
+                        p.file_name().and_then(|s| s.to_str()) == Some("local.toml")
+                    });
                     let mut last = last_fired.lock();
                     if last.elapsed() >= Duration::from_millis(150) {
                         *last = Instant::now();
                         drop(last);
-                        on_change();
+                        on_change(!is_local_only);
                     }
                 }
                 Err(err) => {
@@ -604,6 +703,17 @@ mod tests {
         assert_eq!(loaded.scripts[0].title, "Hello Script");
         assert_eq!(loaded.scripts[0].alias.as_deref(), Some("hi"));
         assert_eq!(loaded.scripts[0].args, vec!["name"]);
+
+        // Machine-local `local.toml` deep-merges over `config.toml` without wiping sibling keys
+        fs::write(
+            paths.local_config_file(),
+            "[general]\nhotkey = \"Command+Space\"\n",
+        )
+        .unwrap();
+        let overridden = LoadedWorkspaceConfig::load(&paths).unwrap();
+        assert_eq!(overridden.config.general.hotkey, "Command+Space");
+        assert_eq!(overridden.config.general.theme, "system");
+        assert_eq!(overridden.config.general.shuangpin_scheme, "xiaohe");
 
         let _ = fs::remove_dir_all(base);
     }

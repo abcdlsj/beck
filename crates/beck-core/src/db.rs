@@ -2,11 +2,12 @@ use crate::blobs::{BlobStore, INLINE_TEXT_THRESHOLD_BYTES};
 use crate::color::parse_color;
 use crate::hlc::{HlcClock, HlcTimestamp, current_unix_ms};
 use anyhow::{Context, Result};
+use base64::Engine as _;
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +150,44 @@ pub struct SyncOp {
     pub payload_json: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ApplyRemoteResult {
+    pub applied: usize,
+    pub touched_search: bool,
+    pub touched_clipboard: bool,
+    pub touched_config: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ConfigFileOpPayload {
+    rel_path: String,
+    content_b64: String,
+    content_hash: String,
+    #[serde(default)]
+    executable: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FrecencyOpPayload {
+    item_id: String,
+    count: u32,
+    last_used_ms: u64,
+    hlc: String,
+    #[serde(default)]
+    delta: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct QueryAffinityOpPayload {
+    query: String,
+    item_id: String,
+    count: u32,
+    last_used_ms: u64,
+    hlc: String,
+    #[serde(default)]
+    delta: u32,
+}
+
 /// SQLite WAL + FTS5 hot state store producing HLC sync oplog records for every write.
 pub struct StateDb {
     conn: Mutex<Connection>,
@@ -214,7 +253,8 @@ impl StateDb {
             CREATE TABLE IF NOT EXISTS pinned_aliases (
                 alias TEXT PRIMARY KEY,
                 item_id TEXT NOT NULL,
-                updated_hlc TEXT NOT NULL
+                updated_hlc TEXT NOT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS clipboard_items (
@@ -262,14 +302,85 @@ impl StateDb {
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS sync_uploaded_blobs (
+                hash TEXT PRIMARY KEY,
+                uploaded_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS synced_config_files (
+                rel_path TEXT PRIMARY KEY,
+                content_hash TEXT NOT NULL,
+                executable INTEGER NOT NULL DEFAULT 0,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                hlc TEXT NOT NULL
+            );
             "#,
         )?;
 
+        // Idempotent schema migration for pre-v0.3 databases missing `pinned_aliases.deleted`
+        let has_alias_deleted: bool = {
+            let mut stmt = conn.prepare("PRAGMA table_info(pinned_aliases)")?;
+            let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            cols.flatten().any(|c| c == "deleted")
+        };
+        if !has_alias_deleted {
+            conn.execute(
+                "ALTER TABLE pinned_aliases ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+
+        // Resolve or generate a persistent unique device_id so two Macs with the same username never collide
+        let hint = node_id.into();
+        let persisted_device_id: Option<String> = conn
+            .query_row(
+                "SELECT value FROM sync_meta WHERE key = 'device_id'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let device_id = if !hint.trim().is_empty() {
+            let clean = hint.trim().to_string();
+            if persisted_device_id.is_none() {
+                conn.execute(
+                    "INSERT INTO sync_meta(key, value) VALUES ('device_id', ?1)
+                     ON CONFLICT(key) DO NOTHING",
+                    params![&clean],
+                )?;
+            }
+            clean
+        } else if let Some(existing) = persisted_device_id.filter(|s| !s.trim().is_empty()) {
+            existing
+        } else {
+            let raw_uuid = uuid::Uuid::new_v4().simple().to_string();
+            let generated = format!("dev-{}", &raw_uuid[..12]);
+            conn.execute(
+                "INSERT INTO sync_meta(key, value) VALUES ('device_id', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![&generated],
+            )?;
+            generated
+        };
+
+        let clock = Arc::new(HlcClock::new(device_id));
+        if let Ok(Some(max_hlc)) = conn.query_row::<Option<String>, _, _>(
+            "SELECT MAX(hlc) FROM sync_oplog",
+            [],
+            |r| r.get(0),
+        ) {
+            clock.seed_from_encoded(&max_hlc);
+        }
+
         Ok(Self {
             conn: Mutex::new(conn),
-            clock: Arc::new(HlcClock::new(node_id)),
+            clock,
             blobs,
         })
+    }
+
+    pub fn device_id(&self) -> &str {
+        self.clock.node_id()
     }
 
     pub fn blobs(&self) -> &BlobStore {
@@ -283,8 +394,9 @@ impl StateDb {
     pub fn record_usage(&self, item_id: &str) -> Result<FrecencyRecord> {
         let now_ms = current_unix_ms();
         let hlc = self.clock.tick().encode();
-        let conn = self.conn.lock();
-        let count: u32 = conn
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let count: u32 = tx
             .query_row(
                 "SELECT count FROM frecency WHERE item_id = ?1",
                 params![item_id],
@@ -294,7 +406,7 @@ impl StateDb {
             .unwrap_or(0u32)
             .saturating_add(1);
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO frecency(item_id, count, last_used_ms, hlc)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(item_id) DO UPDATE SET
@@ -310,7 +422,15 @@ impl StateDb {
             last_used_ms: now_ms,
             hlc: hlc.clone(),
         };
-        insert_oplog(&conn, &hlc, "frecency_upsert", item_id, &rec)?;
+        let payload = FrecencyOpPayload {
+            item_id: rec.item_id.clone(),
+            count: rec.count,
+            last_used_ms: rec.last_used_ms,
+            hlc: rec.hlc.clone(),
+            delta: 1,
+        };
+        insert_oplog(&tx, &hlc, "frecency_upsert", item_id, &payload)?;
+        tx.commit()?;
         Ok(rec)
     }
 
@@ -344,8 +464,9 @@ impl StateDb {
         }
         let now_ms = current_unix_ms();
         let hlc = self.clock.tick().encode();
-        let conn = self.conn.lock();
-        let count: u32 = conn
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let count: u32 = tx
             .query_row(
                 "SELECT count FROM query_affinity WHERE query = ?1 AND item_id = ?2",
                 params![&query, item_id],
@@ -355,7 +476,7 @@ impl StateDb {
             .unwrap_or(0u32)
             .saturating_add(1);
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO query_affinity(query, item_id, count, last_used_ms, hlc)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(query, item_id) DO UPDATE SET
@@ -372,13 +493,22 @@ impl StateDb {
             last_used_ms: now_ms,
             hlc: hlc.clone(),
         };
+        let payload = QueryAffinityOpPayload {
+            query: rec.query.clone(),
+            item_id: rec.item_id.clone(),
+            count: rec.count,
+            last_used_ms: rec.last_used_ms,
+            hlc: rec.hlc.clone(),
+            delta: 1,
+        };
         insert_oplog(
-            &conn,
+            &tx,
             &hlc,
             "query_affinity_upsert",
             &format!("{query}:{item_id}"),
-            &rec,
+            &payload,
         )?;
+        tx.commit()?;
         Ok(Some(rec))
     }
 
@@ -756,41 +886,55 @@ impl StateDb {
     pub fn set_pinned_alias(&self, alias: &str, item_id: &str) -> Result<()> {
         let alias = alias.trim().to_lowercase();
         let hlc = self.clock.tick().encode();
-        let conn = self.conn.lock();
-        conn.execute(
-            "INSERT INTO pinned_aliases(alias, item_id, updated_hlc)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(alias) DO UPDATE SET item_id = excluded.item_id, updated_hlc = excluded.updated_hlc",
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO pinned_aliases(alias, item_id, updated_hlc, deleted)
+             VALUES (?1, ?2, ?3, 0)
+             ON CONFLICT(alias) DO UPDATE SET
+               item_id = excluded.item_id,
+               updated_hlc = excluded.updated_hlc,
+               deleted = 0",
             params![&alias, item_id, &hlc],
         )?;
         insert_oplog(
-            &conn,
+            &tx,
             &hlc,
             "alias_set",
             &alias,
             &serde_json::json!({ "alias": alias, "item_id": item_id }),
         )?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn remove_pinned_alias(&self, alias: &str) -> Result<()> {
         let alias = alias.trim().to_lowercase();
         let hlc = self.clock.tick().encode();
-        let conn = self.conn.lock();
-        conn.execute("DELETE FROM pinned_aliases WHERE alias = ?1", params![&alias])?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO pinned_aliases(alias, item_id, updated_hlc, deleted)
+             VALUES (?1, '', ?2, 1)
+             ON CONFLICT(alias) DO UPDATE SET
+               updated_hlc = excluded.updated_hlc,
+               deleted = 1",
+            params![&alias, &hlc],
+        )?;
         insert_oplog(
-            &conn,
+            &tx,
             &hlc,
             "alias_remove",
             &alias,
             &serde_json::json!({ "alias": alias }),
         )?;
+        tx.commit()?;
         Ok(())
     }
 
     pub fn load_pinned_aliases(&self) -> Result<HashMap<String, String>> {
         let conn = self.conn.lock();
-        let mut stmt = conn.prepare("SELECT alias, item_id FROM pinned_aliases")?;
+        let mut stmt = conn.prepare("SELECT alias, item_id FROM pinned_aliases WHERE deleted = 0")?;
         let mut map = HashMap::new();
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         for row in rows {
@@ -895,10 +1039,11 @@ impl StateDb {
     ) -> Result<ClipboardEntry> {
         let now_ms = current_unix_ms();
         let hlc = self.clock.tick().encode();
-        let conn = self.conn.lock();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
 
         // Deduplicate by content_hash: bump updated_ms and un-delete if previously removed.
-        let existing: Option<(String, bool, u64)> = conn
+        let existing: Option<(String, bool, u64)> = tx
             .query_row(
                 "SELECT id, pinned, created_ms FROM clipboard_items WHERE content_hash = ?1",
                 params![&content_hash],
@@ -907,7 +1052,7 @@ impl StateDb {
             .optional()?;
 
         let (id, pinned, created_ms) = if let Some((eid, epin, ecreated)) = existing {
-            conn.execute(
+            tx.execute(
                 "UPDATE clipboard_items
                  SET updated_ms = ?1, deleted = 0, hlc = ?2,
                      source_bundle_id = COALESCE(?3, source_bundle_id),
@@ -915,10 +1060,16 @@ impl StateDb {
                  WHERE id = ?5",
                 params![now_ms as i64, &hlc, source_bundle_id, source_app_name, &eid],
             )?;
+            // Refresh FTS cleanly in case this item was previously deleted
+            tx.execute("DELETE FROM clipboard_fts WHERE id = ?1", params![&eid])?;
+            tx.execute(
+                "INSERT INTO clipboard_fts(id, text_preview, source_app_name) VALUES (?1, ?2, ?3)",
+                params![&eid, &text_preview, source_app_name.unwrap_or("")],
+            )?;
             (eid, epin, ecreated)
         } else {
             let new_id = uuid::Uuid::now_v7().to_string();
-            conn.execute(
+            tx.execute(
                 "INSERT INTO clipboard_items(
                     id, kind, text_preview, inline_content, blob_hash, content_hash,
                     byte_size, image_width, image_height, color_hex,
@@ -941,7 +1092,7 @@ impl StateDb {
                     &hlc,
                 ],
             )?;
-            conn.execute(
+            tx.execute(
                 "INSERT INTO clipboard_fts(id, text_preview, source_app_name) VALUES (?1, ?2, ?3)",
                 params![&new_id, &text_preview, source_app_name.unwrap_or("")],
             )?;
@@ -954,7 +1105,7 @@ impl StateDb {
             text_preview,
             inline_content,
             blob_hash,
-            content_hash,
+            content_hash: content_hash.clone(),
             byte_size,
             image_width,
             image_height,
@@ -967,7 +1118,8 @@ impl StateDb {
             hlc: hlc.clone(),
         };
 
-        insert_oplog(&conn, &hlc, "clipboard_upsert", &id, &entry)?;
+        insert_oplog(&tx, &hlc, "clipboard_upsert", &content_hash, &entry)?;
+        tx.commit()?;
         Ok(entry)
     }
 
@@ -1057,45 +1209,61 @@ impl StateDb {
 
     pub fn toggle_clipboard_pin(&self, id: &str) -> Result<bool> {
         let hlc = self.clock.tick().encode();
-        let conn = self.conn.lock();
-        let pinned: i64 = conn
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let row: Option<(i64, String)> = tx
             .query_row(
-                "SELECT pinned FROM clipboard_items WHERE id = ?1",
+                "SELECT pinned, content_hash FROM clipboard_items WHERE id = ?1",
                 params![id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()?
-            .unwrap_or(0);
+            .optional()?;
+        let Some((pinned, content_hash)) = row else {
+            return Ok(false);
+        };
         let next = if pinned == 0 { 1 } else { 0 };
-        conn.execute(
+        tx.execute(
             "UPDATE clipboard_items SET pinned = ?1, hlc = ?2 WHERE id = ?3",
             params![next, &hlc, id],
         )?;
         insert_oplog(
-            &conn,
+            &tx,
             &hlc,
             "clipboard_pin",
-            id,
-            &serde_json::json!({ "id": id, "pinned": next != 0 }),
+            &content_hash,
+            &serde_json::json!({ "id": id, "content_hash": content_hash, "pinned": next != 0 }),
         )?;
+        tx.commit()?;
         Ok(next != 0)
     }
 
     pub fn delete_clipboard_item(&self, id: &str) -> Result<()> {
         let hlc = self.clock.tick().encode();
-        let conn = self.conn.lock();
-        conn.execute(
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let content_hash: Option<String> = tx
+            .query_row(
+                "SELECT content_hash FROM clipboard_items WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(content_hash) = content_hash else {
+            return Ok(());
+        };
+        tx.execute(
             "UPDATE clipboard_items SET deleted = 1, hlc = ?1 WHERE id = ?2",
             params![&hlc, id],
         )?;
-        conn.execute("DELETE FROM clipboard_fts WHERE id = ?1", params![id])?;
+        tx.execute("DELETE FROM clipboard_fts WHERE id = ?1", params![id])?;
         insert_oplog(
-            &conn,
+            &tx,
             &hlc,
             "clipboard_delete",
-            id,
-            &serde_json::json!({ "id": id }),
+            &content_hash,
+            &serde_json::json!({ "id": id, "content_hash": content_hash }),
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1148,6 +1316,16 @@ impl StateDb {
         Ok(out)
     }
 
+    pub fn pending_sync_ops_count(&self) -> Result<usize> {
+        let conn = self.conn.lock();
+        let cnt: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sync_oplog WHERE synced = 0",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(cnt.max(0) as usize)
+    }
+
     pub fn mark_ops_synced(&self, hlcs: &[String]) -> Result<()> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
@@ -1161,15 +1339,171 @@ impl StateDb {
         Ok(())
     }
 
-    /// Applies remote HLC ops using deterministic Last-Write-Wins without locking.
-    pub fn apply_remote_ops(&self, ops: &[SyncOp]) -> Result<usize> {
-        let mut applied = 0usize;
+    pub fn is_blob_uploaded(&self, hash: &str) -> Result<bool> {
         let conn = self.conn.lock();
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM sync_uploaded_blobs WHERE hash = ?1",
+                params![hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub fn mark_blob_uploaded(&self, hash: &str) -> Result<()> {
+        let now_ms = current_unix_ms() as i64;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO sync_uploaded_blobs(hash, uploaded_ms) VALUES (?1, ?2)
+             ON CONFLICT(hash) DO UPDATE SET uploaded_ms = excluded.uploaded_ms",
+            params![hash, now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes already-synced oplog entries older than `retention_days` so `state.db` stays compact.
+    pub fn prune_synced_oplog(&self, retention_days: u32) -> Result<usize> {
+        let cutoff_ms =
+            current_unix_ms().saturating_sub(retention_days.max(1) as u64 * 24 * 60 * 60 * 1000);
+        let cutoff_prefix = format!("{cutoff_ms:016x}-");
+        let conn = self.conn.lock();
+        let deleted = conn.execute(
+            "DELETE FROM sync_oplog WHERE synced = 1 AND hlc < ?1",
+            params![&cutoff_prefix],
+        )?;
+        Ok(deleted)
+    }
+
+    /// Removes local files in `blobs/` no longer referenced by any live clipboard item.
+    pub fn prune_orphaned_local_blobs(&self) -> Result<usize> {
+        let live_hashes: std::collections::HashSet<String> = {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT blob_hash FROM clipboard_items
+                 WHERE deleted = 0 AND blob_hash IS NOT NULL",
+            )?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.flatten().collect()
+        };
+        let mut removed = 0usize;
+        for hash in self.blobs.list_hashes()? {
+            if !live_hashes.contains(&hash) {
+                let _ = self.blobs.delete(&hash);
+                let conn = self.conn.lock();
+                let _ = conn.execute("DELETE FROM sync_uploaded_blobs WHERE hash = ?1", params![&hash]);
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Scans `~/.config/beck/` (`config.toml`, `snippets/`, `prompts/`, `scripts/`, excluding
+    /// `local.toml` and `.git`) and emits encrypted HLC oplog entries for created, modified, or
+    /// deleted files when running in unified S3/R2 all-in-one sync mode.
+    pub fn scan_local_config_files(&self, config_dir: &Path) -> Result<usize> {
+        let on_disk = collect_syncable_config_files(config_dir)?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+
+        let mut tracked: HashMap<String, (String, bool, bool)> = HashMap::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT rel_path, content_hash, executable, deleted FROM synced_config_files",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)? != 0,
+                    r.get::<_, i64>(3)? != 0,
+                ))
+            })?;
+            for row in rows {
+                let (path, hash, exec, del) = row?;
+                tracked.insert(path, (hash, exec, del));
+            }
+        }
+
+        let mut emitted = 0usize;
+        let mut seen = HashSet::new();
+
+        for (rel_path, (bytes, executable)) in on_disk {
+            seen.insert(rel_path.clone());
+            let hash = BlobStore::hash_bytes(&bytes);
+            let unchanged = matches!(
+                tracked.get(&rel_path),
+                Some((prev_hash, prev_exec, false)) if prev_hash == &hash && *prev_exec == executable
+            );
+            if unchanged {
+                continue;
+            }
+            let hlc = self.clock.tick().encode();
+            tx.execute(
+                "INSERT INTO synced_config_files(rel_path, content_hash, executable, deleted, hlc)
+                 VALUES (?1, ?2, ?3, 0, ?4)
+                 ON CONFLICT(rel_path) DO UPDATE SET
+                   content_hash = excluded.content_hash,
+                   executable = excluded.executable,
+                   deleted = 0,
+                   hlc = excluded.hlc",
+                params![&rel_path, &hash, if executable { 1 } else { 0 }, &hlc],
+            )?;
+            let payload = ConfigFileOpPayload {
+                rel_path: rel_path.clone(),
+                content_b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                content_hash: hash,
+                executable,
+            };
+            insert_oplog(&tx, &hlc, "config_file_upsert", &rel_path, &payload)?;
+            emitted += 1;
+        }
+
+        for (rel_path, (_hash, _exec, was_deleted)) in tracked {
+            if !was_deleted && !seen.contains(&rel_path) {
+                let hlc = self.clock.tick().encode();
+                tx.execute(
+                    "UPDATE synced_config_files SET deleted = 1, hlc = ?1 WHERE rel_path = ?2",
+                    params![&hlc, &rel_path],
+                )?;
+                insert_oplog(
+                    &tx,
+                    &hlc,
+                    "config_file_delete",
+                    &rel_path,
+                    &serde_json::json!({ "rel_path": rel_path }),
+                )?;
+                emitted += 1;
+            }
+        }
+
+        tx.commit()?;
+        Ok(emitted)
+    }
+
+    /// Applies remote HLC ops atomically using deterministic LWW + additive delta counters.
+    pub fn apply_remote_ops(&self, ops: &[SyncOp]) -> Result<ApplyRemoteResult> {
+        self.apply_remote_ops_with_config_dir(ops, None)
+    }
+
+    /// Applies remote HLC ops and, when `config_dir` is provided, reconciles synced config files
+    /// (`config.toml`, `snippets/`, `prompts/`, `scripts/`) directly onto disk atomically.
+    pub fn apply_remote_ops_with_config_dir(
+        &self,
+        ops: &[SyncOp],
+        config_dir: Option<&Path>,
+    ) -> Result<ApplyRemoteResult> {
+        let mut result = ApplyRemoteResult::default();
+        if ops.is_empty() {
+            return Ok(result);
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
         for op in ops {
             if let Ok(remote_ts) = HlcTimestamp::parse(&op.hlc) {
                 self.clock.receive(&remote_ts);
             }
-            let already_exists: bool = conn
+            let already_exists: bool = tx
                 .query_row(
                     "SELECT 1 FROM sync_oplog WHERE hlc = ?1",
                     params![&op.hlc],
@@ -1183,63 +1517,104 @@ impl StateDb {
 
             match op.op_type.as_str() {
                 "frecency_upsert" => {
-                    if let Ok(rec) = serde_json::from_str::<FrecencyRecord>(&op.payload_json) {
-                        conn.execute(
-                            "INSERT INTO frecency(item_id, count, last_used_ms, hlc)
-                             VALUES (?1, ?2, ?3, ?4)
-                             ON CONFLICT(item_id) DO UPDATE SET
-                               count = MAX(frecency.count, excluded.count),
-                               last_used_ms = MAX(frecency.last_used_ms, excluded.last_used_ms),
-                               hlc = CASE WHEN excluded.hlc > frecency.hlc THEN excluded.hlc ELSE frecency.hlc END",
-                            params![&rec.item_id, rec.count, rec.last_used_ms as i64, &op.hlc],
-                        )?;
+                    if let Ok(rec) = serde_json::from_str::<FrecencyOpPayload>(&op.payload_json) {
+                        if rec.delta > 0 {
+                            tx.execute(
+                                "INSERT INTO frecency(item_id, count, last_used_ms, hlc)
+                                 VALUES (?1, ?2, ?3, ?4)
+                                 ON CONFLICT(item_id) DO UPDATE SET
+                                   count = frecency.count + ?5,
+                                   last_used_ms = MAX(frecency.last_used_ms, excluded.last_used_ms),
+                                   hlc = CASE WHEN excluded.hlc > frecency.hlc THEN excluded.hlc ELSE frecency.hlc END",
+                                params![&rec.item_id, rec.count.max(rec.delta), rec.last_used_ms as i64, &op.hlc, rec.delta],
+                            )?;
+                        } else {
+                            tx.execute(
+                                "INSERT INTO frecency(item_id, count, last_used_ms, hlc)
+                                 VALUES (?1, ?2, ?3, ?4)
+                                 ON CONFLICT(item_id) DO UPDATE SET
+                                   count = MAX(frecency.count, excluded.count),
+                                   last_used_ms = MAX(frecency.last_used_ms, excluded.last_used_ms),
+                                   hlc = CASE WHEN excluded.hlc > frecency.hlc THEN excluded.hlc ELSE frecency.hlc END",
+                                params![&rec.item_id, rec.count, rec.last_used_ms as i64, &op.hlc],
+                            )?;
+                        }
+                        result.touched_search = true;
                     }
                 }
                 "query_affinity_upsert" => {
-                    if let Ok(rec) = serde_json::from_str::<QueryAffinityRecord>(&op.payload_json) {
-                        conn.execute(
-                            "INSERT INTO query_affinity(query, item_id, count, last_used_ms, hlc)
-                             VALUES (?1, ?2, ?3, ?4, ?5)
-                             ON CONFLICT(query, item_id) DO UPDATE SET
-                               count = MAX(query_affinity.count, excluded.count),
-                               last_used_ms = MAX(query_affinity.last_used_ms, excluded.last_used_ms),
-                               hlc = CASE WHEN excluded.hlc > query_affinity.hlc THEN excluded.hlc ELSE query_affinity.hlc END",
-                            params![&rec.query, &rec.item_id, rec.count, rec.last_used_ms as i64, &op.hlc],
-                        )?;
+                    if let Ok(rec) = serde_json::from_str::<QueryAffinityOpPayload>(&op.payload_json) {
+                        if rec.delta > 0 {
+                            tx.execute(
+                                "INSERT INTO query_affinity(query, item_id, count, last_used_ms, hlc)
+                                 VALUES (?1, ?2, ?3, ?4, ?5)
+                                 ON CONFLICT(query, item_id) DO UPDATE SET
+                                   count = query_affinity.count + ?6,
+                                   last_used_ms = MAX(query_affinity.last_used_ms, excluded.last_used_ms),
+                                   hlc = CASE WHEN excluded.hlc > query_affinity.hlc THEN excluded.hlc ELSE query_affinity.hlc END",
+                                params![&rec.query, &rec.item_id, rec.count.max(rec.delta), rec.last_used_ms as i64, &op.hlc, rec.delta],
+                            )?;
+                        } else {
+                            tx.execute(
+                                "INSERT INTO query_affinity(query, item_id, count, last_used_ms, hlc)
+                                 VALUES (?1, ?2, ?3, ?4, ?5)
+                                 ON CONFLICT(query, item_id) DO UPDATE SET
+                                   count = MAX(query_affinity.count, excluded.count),
+                                   last_used_ms = MAX(query_affinity.last_used_ms, excluded.last_used_ms),
+                                   hlc = CASE WHEN excluded.hlc > query_affinity.hlc THEN excluded.hlc ELSE query_affinity.hlc END",
+                                params![&rec.query, &rec.item_id, rec.count, rec.last_used_ms as i64, &op.hlc],
+                            )?;
+                        }
+                        result.touched_search = true;
                     }
                 }
                 "alias_set" => {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&op.payload_json)
-                        && let (Some(alias), Some(item_id)) =
-                            (v.get("alias").and_then(|s| s.as_str()), v.get("item_id").and_then(|s| s.as_str()))
+                        && let (Some(alias), Some(item_id)) = (
+                            v.get("alias").and_then(|s| s.as_str()),
+                            v.get("item_id").and_then(|s| s.as_str()),
+                        )
                     {
-                        conn.execute(
-                            "INSERT INTO pinned_aliases(alias, item_id, updated_hlc)
-                             VALUES (?1, ?2, ?3)
+                        tx.execute(
+                            "INSERT INTO pinned_aliases(alias, item_id, updated_hlc, deleted)
+                             VALUES (?1, ?2, ?3, 0)
                              ON CONFLICT(alias) DO UPDATE SET
                                item_id = CASE WHEN excluded.updated_hlc > pinned_aliases.updated_hlc THEN excluded.item_id ELSE pinned_aliases.item_id END,
+                               deleted = CASE WHEN excluded.updated_hlc > pinned_aliases.updated_hlc THEN 0 ELSE pinned_aliases.deleted END,
                                updated_hlc = CASE WHEN excluded.updated_hlc > pinned_aliases.updated_hlc THEN excluded.updated_hlc ELSE pinned_aliases.updated_hlc END",
                             params![alias, item_id, &op.hlc],
                         )?;
+                        result.touched_search = true;
                     }
                 }
                 "alias_remove" => {
-                    conn.execute(
-                        "DELETE FROM pinned_aliases WHERE alias = ?1 AND updated_hlc < ?2",
+                    tx.execute(
+                        "INSERT INTO pinned_aliases(alias, item_id, updated_hlc, deleted)
+                         VALUES (?1, '', ?2, 1)
+                         ON CONFLICT(alias) DO UPDATE SET
+                           deleted = CASE WHEN excluded.updated_hlc > pinned_aliases.updated_hlc THEN 1 ELSE pinned_aliases.deleted END,
+                           updated_hlc = CASE WHEN excluded.updated_hlc > pinned_aliases.updated_hlc THEN excluded.updated_hlc ELSE pinned_aliases.updated_hlc END",
                         params![&op.entity_id, &op.hlc],
                     )?;
+                    result.touched_search = true;
                 }
                 "clipboard_upsert" => {
                     if let Ok(entry) = serde_json::from_str::<ClipboardEntry>(&op.payload_json) {
-                        conn.execute(
+                        tx.execute(
                             "INSERT INTO clipboard_items(
                                 id, kind, text_preview, inline_content, blob_hash, content_hash,
                                 byte_size, image_width, image_height, color_hex,
                                 source_bundle_id, source_app_name, pinned, created_ms, updated_ms, deleted, hlc
                             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 0, ?16)
                             ON CONFLICT(content_hash) DO UPDATE SET
+                                text_preview = CASE WHEN excluded.hlc > clipboard_items.hlc THEN excluded.text_preview ELSE clipboard_items.text_preview END,
+                                inline_content = CASE WHEN excluded.hlc > clipboard_items.hlc THEN COALESCE(excluded.inline_content, clipboard_items.inline_content) ELSE clipboard_items.inline_content END,
+                                blob_hash = CASE WHEN excluded.hlc > clipboard_items.hlc THEN COALESCE(excluded.blob_hash, clipboard_items.blob_hash) ELSE clipboard_items.blob_hash END,
+                                source_bundle_id = CASE WHEN excluded.hlc > clipboard_items.hlc THEN COALESCE(excluded.source_bundle_id, clipboard_items.source_bundle_id) ELSE clipboard_items.source_bundle_id END,
+                                source_app_name = CASE WHEN excluded.hlc > clipboard_items.hlc THEN COALESCE(excluded.source_app_name, clipboard_items.source_app_name) ELSE clipboard_items.source_app_name END,
                                 updated_ms = CASE WHEN excluded.hlc > clipboard_items.hlc THEN excluded.updated_ms ELSE clipboard_items.updated_ms END,
                                 pinned = CASE WHEN excluded.hlc > clipboard_items.hlc THEN excluded.pinned ELSE clipboard_items.pinned END,
+                                deleted = CASE WHEN excluded.hlc > clipboard_items.hlc THEN 0 ELSE clipboard_items.deleted END,
                                 hlc = CASE WHEN excluded.hlc > clipboard_items.hlc THEN excluded.hlc ELSE clipboard_items.hlc END",
                             params![
                                 &entry.id,
@@ -1260,67 +1635,327 @@ impl StateDb {
                                 &op.hlc,
                             ],
                         )?;
-                        let _ = conn.execute(
-                            "INSERT OR IGNORE INTO clipboard_fts(id, text_preview, source_app_name) VALUES (?1, ?2, ?3)",
-                            params![&entry.id, &entry.text_preview, entry.source_app_name.as_deref().unwrap_or("")],
-                        );
+                        // Sync FTS5 cleanly using the winning row's actual id & state (never duplicates)
+                        if let Ok(Some((actual_id, is_deleted, preview, src))) = tx
+                            .query_row(
+                                "SELECT id, deleted, text_preview, COALESCE(source_app_name, '')
+                                 FROM clipboard_items WHERE content_hash = ?1",
+                                params![&entry.content_hash],
+                                |r| {
+                                    Ok((
+                                        r.get::<_, String>(0)?,
+                                        r.get::<_, i64>(1)? != 0,
+                                        r.get::<_, String>(2)?,
+                                        r.get::<_, String>(3)?,
+                                    ))
+                                },
+                            )
+                            .optional()
+                        {
+                            let _ = tx.execute("DELETE FROM clipboard_fts WHERE id = ?1", params![&actual_id]);
+                            if !is_deleted {
+                                let _ = tx.execute(
+                                    "INSERT INTO clipboard_fts(id, text_preview, source_app_name) VALUES (?1, ?2, ?3)",
+                                    params![&actual_id, &preview, &src],
+                                );
+                            }
+                        }
+                        result.touched_clipboard = true;
                     }
                 }
                 "clipboard_pin" => {
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&op.payload_json)
                         && let Some(pinned) = v.get("pinned").and_then(|b| b.as_bool())
                     {
-                        conn.execute(
-                            "UPDATE clipboard_items SET pinned = ?1, hlc = ?2 WHERE id = ?3 AND hlc < ?2",
-                            params![if pinned { 1 } else { 0 }, &op.hlc, &op.entity_id],
+                        let content_hash = v
+                            .get("content_hash")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or(&op.entity_id);
+                        let item_id = v.get("id").and_then(|s| s.as_str()).unwrap_or(&op.entity_id);
+                        let changed = tx.execute(
+                            "UPDATE clipboard_items SET pinned = ?1, hlc = ?2
+                             WHERE (content_hash = ?3 OR id = ?4) AND hlc < ?2",
+                            params![if pinned { 1 } else { 0 }, &op.hlc, content_hash, item_id],
                         )?;
+                        if changed > 0 {
+                            result.touched_clipboard = true;
+                        }
                     }
                 }
                 "clipboard_delete" => {
-                    conn.execute(
-                        "UPDATE clipboard_items SET deleted = 1, hlc = ?1 WHERE id = ?2 AND hlc < ?1",
-                        params![&op.hlc, &op.entity_id],
+                    let v = serde_json::from_str::<serde_json::Value>(&op.payload_json).ok();
+                    let content_hash = v
+                        .as_ref()
+                        .and_then(|val| val.get("content_hash").and_then(|s| s.as_str()))
+                        .unwrap_or(&op.entity_id);
+                    let item_id = v
+                        .as_ref()
+                        .and_then(|val| val.get("id").and_then(|s| s.as_str()))
+                        .unwrap_or(&op.entity_id);
+                    let changed = tx.execute(
+                        "UPDATE clipboard_items SET deleted = 1, hlc = ?1
+                         WHERE (content_hash = ?2 OR id = ?3) AND hlc < ?1",
+                        params![&op.hlc, content_hash, item_id],
                     )?;
-                    conn.execute("DELETE FROM clipboard_fts WHERE id = ?1", params![&op.entity_id])?;
+                    if changed > 0 {
+                        let _ = tx.execute(
+                            "DELETE FROM clipboard_fts
+                             WHERE id IN (
+                                SELECT id FROM clipboard_items
+                                WHERE (content_hash = ?1 OR id = ?2) AND deleted = 1
+                             )",
+                            params![content_hash, item_id],
+                        );
+                        result.touched_clipboard = true;
+                    }
+                }
+                "config_file_upsert" => {
+                    if let Ok(cf) = serde_json::from_str::<ConfigFileOpPayload>(&op.payload_json)
+                        && is_safe_syncable_rel_path(&cf.rel_path)
+                    {
+                        let prev_hlc: Option<String> = tx
+                            .query_row(
+                                "SELECT hlc FROM synced_config_files WHERE rel_path = ?1",
+                                params![&cf.rel_path],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        let wins = prev_hlc
+                            .as_deref()
+                            .map(|h| op.hlc.as_str() > h)
+                            .unwrap_or(true);
+                        if wins
+                            && let Ok(bytes) =
+                                base64::engine::general_purpose::STANDARD.decode(&cf.content_b64)
+                        {
+                            tx.execute(
+                                "INSERT INTO synced_config_files(rel_path, content_hash, executable, deleted, hlc)
+                                 VALUES (?1, ?2, ?3, 0, ?4)
+                                 ON CONFLICT(rel_path) DO UPDATE SET
+                                   content_hash = excluded.content_hash,
+                                   executable = excluded.executable,
+                                   deleted = 0,
+                                   hlc = excluded.hlc",
+                                params![
+                                    &cf.rel_path,
+                                    &cf.content_hash,
+                                    if cf.executable { 1 } else { 0 },
+                                    &op.hlc
+                                ],
+                            )?;
+                            if let Some(dir) = config_dir {
+                                write_config_file_atomic(dir, &cf.rel_path, &bytes, cf.executable)?;
+                            }
+                            result.touched_config = true;
+                        }
+                    }
+                }
+                "config_file_delete" => {
+                    let rel_path = serde_json::from_str::<serde_json::Value>(&op.payload_json)
+                        .ok()
+                        .and_then(|v| {
+                            v.get("rel_path")
+                                .and_then(|s| s.as_str())
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_else(|| op.entity_id.clone());
+                    if is_safe_syncable_rel_path(&rel_path) {
+                        let prev_hlc: Option<String> = tx
+                            .query_row(
+                                "SELECT hlc FROM synced_config_files WHERE rel_path = ?1",
+                                params![&rel_path],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        let wins = prev_hlc
+                            .as_deref()
+                            .map(|h| op.hlc.as_str() > h)
+                            .unwrap_or(true);
+                        if wins {
+                            tx.execute(
+                                "INSERT INTO synced_config_files(rel_path, content_hash, executable, deleted, hlc)
+                                 VALUES (?1, '', 0, 1, ?2)
+                                 ON CONFLICT(rel_path) DO UPDATE SET
+                                   deleted = 1,
+                                   hlc = excluded.hlc",
+                                params![&rel_path, &op.hlc],
+                            )?;
+                            if let Some(dir) = config_dir {
+                                let target = dir.join(&rel_path);
+                                if target.exists() {
+                                    let _ = std::fs::remove_file(target);
+                                }
+                            }
+                            result.touched_config = true;
+                        }
+                    }
                 }
                 _ => {}
             }
 
-            conn.execute(
+            tx.execute(
                 "INSERT OR IGNORE INTO sync_oplog(hlc, op_type, entity_id, payload_json, synced)
                  VALUES (?1, ?2, ?3, ?4, 1)",
                 params![&op.hlc, &op.op_type, &op.entity_id, &op.payload_json],
             )?;
-            applied += 1;
+            result.applied += 1;
         }
-        Ok(applied)
+        tx.commit()?;
+        Ok(result)
     }
 
+    /// Exports a full compacted state snapshot preserving real HLCs, `query_affinity`, and tombstones.
     pub fn export_snapshot_ops(&self) -> Result<Vec<SyncOp>> {
+        self.export_snapshot_ops_with_config_dir(None)
+    }
+
+    pub fn export_snapshot_ops_with_config_dir(
+        &self,
+        config_dir: Option<&Path>,
+    ) -> Result<Vec<SyncOp>> {
         let mut ops = Vec::new();
         for rec in self.load_all_frecency()?.into_values() {
-            ops.push(SyncOp {
+            let payload = FrecencyOpPayload {
+                item_id: rec.item_id.clone(),
+                count: rec.count,
+                last_used_ms: rec.last_used_ms,
                 hlc: rec.hlc.clone(),
-                op_type: "frecency_upsert".into(),
-                entity_id: rec.item_id.clone(),
-                payload_json: serde_json::to_string(&rec)?,
-            });
-        }
-        for (alias, item_id) in self.load_pinned_aliases()? {
+                delta: 0,
+            };
             ops.push(SyncOp {
-                hlc: self.clock.tick().encode(),
-                op_type: "alias_set".into(),
-                entity_id: alias.clone(),
-                payload_json: serde_json::json!({ "alias": alias, "item_id": item_id }).to_string(),
+                hlc: rec.hlc,
+                op_type: "frecency_upsert".into(),
+                entity_id: rec.item_id,
+                payload_json: serde_json::to_string(&payload)?,
             });
         }
+        for rec in self.load_all_query_affinity()?.into_values() {
+            let entity_id = format!("{}:{}", rec.query, rec.item_id);
+            let payload = QueryAffinityOpPayload {
+                query: rec.query,
+                item_id: rec.item_id,
+                count: rec.count,
+                last_used_ms: rec.last_used_ms,
+                hlc: rec.hlc.clone(),
+                delta: 0,
+            };
+            ops.push(SyncOp {
+                hlc: rec.hlc,
+                op_type: "query_affinity_upsert".into(),
+                entity_id,
+                payload_json: serde_json::to_string(&payload)?,
+            });
+        }
+        // Preserve real `updated_hlc` and deleted tombstones for pinned aliases
+        {
+            let conn = self.conn.lock();
+            let mut stmt =
+                conn.prepare("SELECT alias, item_id, updated_hlc, deleted FROM pinned_aliases")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)? != 0,
+                ))
+            })?;
+            for row in rows {
+                let (alias, item_id, updated_hlc, deleted) = row?;
+                if deleted {
+                    ops.push(SyncOp {
+                        hlc: updated_hlc,
+                        op_type: "alias_remove".into(),
+                        entity_id: alias.clone(),
+                        payload_json: serde_json::json!({ "alias": alias }).to_string(),
+                    });
+                } else {
+                    ops.push(SyncOp {
+                        hlc: updated_hlc,
+                        op_type: "alias_set".into(),
+                        entity_id: alias.clone(),
+                        payload_json: serde_json::json!({ "alias": alias, "item_id": item_id })
+                            .to_string(),
+                    });
+                }
+            }
+        }
+        // Export live clipboard entries
         for entry in self.list_clipboard("", 2000)? {
             ops.push(SyncOp {
                 hlc: entry.hlc.clone(),
                 op_type: "clipboard_upsert".into(),
-                entity_id: entry.id.clone(),
+                entity_id: entry.content_hash.clone(),
                 payload_json: serde_json::to_string(&entry)?,
             });
+        }
+        // Export recent clipboard delete tombstones (last 30 days) so deletions survive compaction
+        {
+            let cutoff_ms = current_unix_ms().saturating_sub(30 * 24 * 60 * 60 * 1000) as i64;
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare(
+                "SELECT id, content_hash, hlc FROM clipboard_items
+                 WHERE deleted = 1 AND updated_ms >= ?1 LIMIT 2000",
+            )?;
+            let rows = stmt.query_map(params![cutoff_ms], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, content_hash, hlc) = row?;
+                ops.push(SyncOp {
+                    hlc,
+                    op_type: "clipboard_delete".into(),
+                    entity_id: content_hash.clone(),
+                    payload_json: serde_json::json!({ "id": id, "content_hash": content_hash })
+                        .to_string(),
+                });
+            }
+        }
+        // Export synced config files & tombstones when running in all-in-one S3 mode
+        if let Some(dir) = config_dir {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare(
+                "SELECT rel_path, content_hash, executable, deleted, hlc FROM synced_config_files",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)? != 0,
+                    r.get::<_, i64>(3)? != 0,
+                    r.get::<_, String>(4)?,
+                ))
+            })?;
+            for row in rows {
+                let (rel_path, content_hash, executable, deleted, hlc) = row?;
+                if !is_safe_syncable_rel_path(&rel_path) {
+                    continue;
+                }
+                if deleted {
+                    ops.push(SyncOp {
+                        hlc,
+                        op_type: "config_file_delete".into(),
+                        entity_id: rel_path.clone(),
+                        payload_json: serde_json::json!({ "rel_path": rel_path }).to_string(),
+                    });
+                } else if let Ok(bytes) = std::fs::read(dir.join(&rel_path)) {
+                    let payload = ConfigFileOpPayload {
+                        rel_path: rel_path.clone(),
+                        content_b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                        content_hash,
+                        executable,
+                    };
+                    ops.push(SyncOp {
+                        hlc,
+                        op_type: "config_file_upsert".into(),
+                        entity_id: rel_path,
+                        payload_json: serde_json::to_string(&payload)?,
+                    });
+                }
+            }
         }
         Ok(ops)
     }
@@ -1360,6 +1995,124 @@ fn insert_oplog<T: Serialize>(
          VALUES (?1, ?2, ?3, ?4, 0)",
         params![hlc, op_type, entity_id, payload_json],
     )?;
+    Ok(())
+}
+
+const MAX_SYNC_CONFIG_FILE_BYTES: usize = 1024 * 1024;
+
+/// Strictly validates relative paths allowed in all-in-one S3 config sync (prevents traversal & skips local.toml).
+fn is_safe_syncable_rel_path(rel: &str) -> bool {
+    if rel.is_empty() || rel.contains('\0') {
+        return false;
+    }
+    let p = Path::new(rel);
+    if p.is_absolute() {
+        return false;
+    }
+    let mut comps = Vec::new();
+    for c in p.components() {
+        match c {
+            Component::Normal(os) => {
+                let s = os.to_string_lossy();
+                if s == ".git" || s == ".DS_Store" || s.ends_with(".tmp") {
+                    return false;
+                }
+                comps.push(s.to_string());
+            }
+            _ => return false,
+        }
+    }
+    if comps.is_empty() {
+        return false;
+    }
+    if comps.len() == 1 {
+        return comps[0] == "config.toml";
+    }
+    matches!(comps[0].as_str(), "snippets" | "prompts" | "scripts")
+}
+
+fn collect_syncable_config_files(config_dir: &Path) -> Result<HashMap<String, (Vec<u8>, bool)>> {
+    let mut out = HashMap::new();
+    let cfg_file = config_dir.join("config.toml");
+    if cfg_file.is_file()
+        && let Ok(bytes) = std::fs::read(&cfg_file)
+        && bytes.len() <= MAX_SYNC_CONFIG_FILE_BYTES
+    {
+        out.insert("config.toml".to_string(), (bytes, false));
+    }
+    for sub in ["snippets", "prompts", "scripts"] {
+        let dir = config_dir.join(sub);
+        if dir.is_dir() {
+            walk_syncable_subdir(config_dir, &dir, &mut out)?;
+        }
+    }
+    Ok(out)
+}
+
+fn walk_syncable_subdir(
+    root: &Path,
+    dir: &Path,
+    out: &mut HashMap<String, (Vec<u8>, bool)>,
+) -> Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            walk_syncable_subdir(root, &path, out)?;
+        } else if meta.is_file() {
+            if meta.len() as usize > MAX_SYNC_CONFIG_FILE_BYTES {
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if !is_safe_syncable_rel_path(&rel_str) {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&path) {
+                #[cfg(unix)]
+                let executable = {
+                    use std::os::unix::fs::PermissionsExt;
+                    (meta.permissions().mode() & 0o111) != 0
+                };
+                #[cfg(not(unix))]
+                let executable = false;
+                out.insert(rel_str, (bytes, executable));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_config_file_atomic(
+    config_dir: &Path,
+    rel_path: &str,
+    bytes: &[u8],
+    executable: bool,
+) -> Result<()> {
+    let target = config_dir.join(rel_path);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = target.with_extension("sync.tmp");
+    std::fs::write(&tmp, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if executable { 0o755 } else { 0o644 };
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    std::fs::rename(&tmp, &target)?;
     Ok(())
 }
 
@@ -1425,11 +2178,91 @@ mod tests {
         let blobs2 = BlobStore::new(base2.join("blobs")).unwrap();
         let db2 = StateDb::open(&base2.join("state.db"), blobs2, "node-2").unwrap();
         let applied = db2.apply_remote_ops(&ops).unwrap();
-        assert_eq!(applied, 2);
+        assert_eq!(applied.applied, 2);
+        assert!(applied.touched_clipboard);
         assert_eq!(db2.list_clipboard("", 10).unwrap().len(), 2);
 
         let _ = std::fs::remove_dir_all(base);
         let _ = std::fs::remove_dir_all(base2);
+    }
+
+    #[test]
+    fn cross_device_clipboard_dedup_pin_delete_fts_and_snapshot_converge() {
+        let b1 = std::env::temp_dir().join(format!("beck-sync-db1-{}", uuid::Uuid::new_v4()));
+        let b2 = std::env::temp_dir().join(format!("beck-sync-db2-{}", uuid::Uuid::new_v4()));
+        let b3 = std::env::temp_dir().join(format!("beck-sync-db3-{}", uuid::Uuid::new_v4()));
+
+        let db1 = StateDb::open(&b1.join("state.db"), BlobStore::new(b1.join("blobs")).unwrap(), "").unwrap();
+        let db2 = StateDb::open(&b2.join("state.db"), BlobStore::new(b2.join("blobs")).unwrap(), "").unwrap();
+        // Persistent device IDs must be unique across devices even with empty hint
+        assert_ne!(db1.device_id(), db2.device_id());
+
+        // Both devices independently copy the exact same text -> different local UUIDs, same content_hash
+        let c1 = db1.record_clipboard_text("shared-secret-token", None, None, Some("Notes")).unwrap();
+        let c2 = db2.record_clipboard_text("shared-secret-token", None, None, Some("Notes")).unwrap();
+        assert_ne!(c1.id, c2.id);
+        assert_eq!(c1.content_hash, c2.content_hash);
+
+        // Device 1 pins it, then syncs to Device 2 -> Device 2 must see pinned=true despite different UUID!
+        assert!(db1.toggle_clipboard_pin(&c1.id).unwrap());
+        let ops1 = db1.pending_sync_ops(50).unwrap();
+        let res = db2.apply_remote_ops(&ops1).unwrap();
+        assert!(res.touched_clipboard);
+        let list2 = db2.list_clipboard("shared-secret", 10).unwrap();
+        assert_eq!(list2.len(), 1); // FTS must not duplicate rows
+        assert!(list2[0].pinned);
+
+        // Stale delete (older HLC) must NOT remove FTS entry of live item
+        let stale_del = SyncOp {
+            hlc: "0000000000000001-0000-stale".into(),
+            op_type: "clipboard_delete".into(),
+            entity_id: c1.content_hash.clone(),
+            payload_json: serde_json::json!({ "id": c1.id, "content_hash": c1.content_hash }).to_string(),
+        };
+        db2.apply_remote_ops(&[stale_del]).unwrap();
+        assert_eq!(db2.list_clipboard("shared-secret", 10).unwrap().len(), 1);
+
+        // Multi-device frecency & query_affinity accumulate counts rather than taking MAX
+        db1.record_usage("app:Safari").unwrap();
+        db1.record_usage("app:Safari").unwrap();
+        db2.record_usage("app:Safari").unwrap();
+        db1.record_query_affinity("sf", "app:Safari").unwrap();
+        db2.record_query_affinity("sf", "app:Safari").unwrap();
+        db1.set_pinned_alias("s", "app:Safari").unwrap();
+        db1.remove_pinned_alias("s").unwrap();
+
+        let more_ops1 = db1.pending_sync_ops(50).unwrap();
+        db2.apply_remote_ops(&more_ops1).unwrap();
+        assert_eq!(db2.load_all_frecency().unwrap().get("app:Safari").unwrap().count, 3);
+        assert_eq!(
+            db2.load_all_query_affinity()
+                .unwrap()
+                .get(&("sf".into(), "app:Safari".into()))
+                .unwrap()
+                .count,
+            2
+        );
+        assert!(!db2.load_pinned_aliases().unwrap().contains_key("s"));
+
+        // Snapshot export must include query_affinity + alias tombstones + real HLCs
+        let snap = db2.export_snapshot_ops().unwrap();
+        let db3 = StateDb::open(&b3.join("state.db"), BlobStore::new(b3.join("blobs")).unwrap(), "").unwrap();
+        db3.apply_remote_ops(&snap).unwrap();
+        assert_eq!(db3.load_all_frecency().unwrap().get("app:Safari").unwrap().count, 3);
+        assert_eq!(
+            db3.load_all_query_affinity()
+                .unwrap()
+                .get(&("sf".into(), "app:Safari".into()))
+                .unwrap()
+                .count,
+            2
+        );
+        assert!(!db3.load_pinned_aliases().unwrap().contains_key("s"));
+        assert_eq!(db3.list_clipboard("shared-secret", 10).unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(b1);
+        let _ = std::fs::remove_dir_all(b2);
+        let _ = std::fs::remove_dir_all(b3);
     }
 
     #[test]

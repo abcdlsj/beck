@@ -85,6 +85,22 @@ mod mac {
         Ok(())
     }
 
+    pub fn write_image(png_bytes: &[u8], transient_internal: bool) -> Result<()> {
+        let pb = NSPasteboard::generalPasteboard();
+        pb.clearContents();
+        let data = NSData::with_bytes(png_bytes);
+        let ok = unsafe { pb.setData_forType(Some(&data), NSPasteboardTypePNG) };
+        if !ok {
+            return Err(anyhow!("NSPasteboard::setData_forType(PNG) failed"));
+        }
+        if transient_internal {
+            let marker = NSString::from_str(INTERNAL_TRANSIENT_TYPE);
+            let empty = NSData::new();
+            let _ = pb.setData_forType(Some(&empty), &marker);
+        }
+        Ok(())
+    }
+
     pub fn backup_pasteboard() -> PasteboardSnapshot {
         let pb = NSPasteboard::generalPasteboard();
         let mut items_out = Vec::new();
@@ -265,6 +281,18 @@ pub fn write_clipboard_text(text: &str, transient_internal: bool) -> Result<()> 
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (text, transient_internal);
+        Ok(())
+    }
+}
+
+pub fn write_clipboard_image(png_bytes: &[u8], transient_internal: bool) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::write_image(png_bytes, transient_internal)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (png_bytes, transient_internal);
         Ok(())
     }
 }

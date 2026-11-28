@@ -68,7 +68,9 @@ pub trait PlatformApi: Send + Sync {
     fn harvest_context(&self) -> HarvestedContext;
     fn read_clipboard_text(&self) -> Option<String>;
     fn write_clipboard_text(&self, text: &str) -> Result<()>;
+    fn write_clipboard_image(&self, png_bytes: &[u8]) -> Result<()>;
     fn inject_text_at_cursor(&self, text: &str, cursor_left_steps: usize) -> Result<()>;
+    fn inject_image_at_cursor(&self, png_bytes: &[u8]) -> Result<()>;
     fn replace_selection(&self, text: &str) -> Result<()>;
     fn tile_frontmost_window(&self, action: WindowTileAction) -> Result<()>;
     fn scan_listening_ports(&self, filter_port: Option<u16>) -> Result<Vec<PortProcessInfo>>;

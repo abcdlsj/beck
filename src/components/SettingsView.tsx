@@ -1,13 +1,32 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
-import type { SettingsPatch, SettingsSnapshot } from '../types/ipc';
+import type {
+  SettingsPatch,
+  SettingsSnapshot,
+  SyncConfigPatch,
+  SyncStatusSnapshot,
+} from '../types/ipc';
 import { createScrollIndicator, isImeComposing } from '../lib/ui';
 
 interface SettingsViewProps {
   settings: SettingsSnapshot;
+  syncStatus: SyncStatusSnapshot | null;
   onUpdate: (patch: SettingsPatch) => void;
+  onUpdateSync: (patch: SyncConfigPatch) => void;
+  onSaveS3Credentials: (accessKey: string, secretKey: string) => Promise<void>;
+  onSetupPassphrase: (passphrase: string) => Promise<void>;
+  onTriggerSync: () => void;
   onOpenConfigFile: () => void;
   onCopyConfigPath: () => void;
   onRecordingChange: (recording: boolean) => void;
+}
+
+function formatSyncTime(ms: number | null): string {
+  if (!ms) return 'Never';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return 'just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return `${Math.floor(diffSec / 86400)}d ago`;
 }
 
 const DEFAULT_UI_FONT = 'Avenir Next';
@@ -123,6 +142,16 @@ export function SettingsView(props: SettingsViewProps) {
   const [recordHint, setRecordHint] = createSignal('');
   const [uiFontDraft, setUiFontDraft] = createSignal(props.settings.interface_font);
   const [textFontDraft, setTextFontDraft] = createSignal(props.settings.text_font);
+  const [gitRemote, setGitRemote] = createSignal('origin');
+  const [gitBranch, setGitBranch] = createSignal('main');
+  const [s3Endpoint, setS3Endpoint] = createSignal('');
+  const [s3Bucket, setS3Bucket] = createSignal('');
+  const [s3Region, setS3Region] = createSignal('auto');
+  const [s3Prefix, setS3Prefix] = createSignal('beck/');
+  const [s3AccessKey, setS3AccessKey] = createSignal('');
+  const [s3SecretKey, setS3SecretKey] = createSignal('');
+  const [syncPassphrase, setSyncPassphrase] = createSignal('');
+  const [syncBusy, setSyncBusy] = createSignal(false);
 
   let stageEl: HTMLDivElement | undefined;
   let recorderBtnEl: HTMLButtonElement | undefined;
@@ -134,6 +163,69 @@ export function SettingsView(props: SettingsViewProps) {
     setUiFontDraft(props.settings.interface_font);
     setTextFontDraft(props.settings.text_font);
   });
+
+  createEffect(() => {
+    const s = props.syncStatus;
+    if (!s) return;
+    setGitRemote(s.git_remote || 'origin');
+    setGitBranch(s.git_branch || 'main');
+    setS3Endpoint(s.s3_endpoint);
+    setS3Bucket(s.s3_bucket);
+    setS3Region(s.s3_region || 'auto');
+    setS3Prefix(s.s3_prefix || 'beck/');
+  });
+
+  const commitGitFields = () => {
+    const s = props.syncStatus;
+    if (!s) return;
+    const patch: SyncConfigPatch = {};
+    if (gitRemote().trim() && gitRemote().trim() !== s.git_remote) {
+      patch.git_remote = gitRemote().trim();
+    }
+    if (gitBranch().trim() && gitBranch().trim() !== s.git_branch) {
+      patch.git_branch = gitBranch().trim();
+    }
+    if (Object.keys(patch).length > 0) {
+      props.onUpdateSync(patch);
+    }
+  };
+
+  const commitS3Fields = () => {
+    const s = props.syncStatus;
+    if (!s) return;
+    const patch: SyncConfigPatch = {};
+    if (s3Endpoint().trim() !== s.s3_endpoint) patch.s3_endpoint = s3Endpoint().trim();
+    if (s3Bucket().trim() !== s.s3_bucket) patch.s3_bucket = s3Bucket().trim();
+    if (s3Region().trim() !== s.s3_region) patch.s3_region = s3Region().trim();
+    if (s3Prefix().trim() !== s.s3_prefix) patch.s3_prefix = s3Prefix().trim();
+    if (Object.keys(patch).length > 0) {
+      props.onUpdateSync(patch);
+    }
+  };
+
+  const handleSaveCredentials = async () => {
+    if (!s3AccessKey().trim() || !s3SecretKey().trim() || syncBusy()) return;
+    setSyncBusy(true);
+    try {
+      await props.onSaveS3Credentials(s3AccessKey(), s3SecretKey());
+      setS3AccessKey('');
+      setS3SecretKey('');
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleSetupPassphrase = async () => {
+    if (!syncPassphrase().trim() || syncBusy()) return;
+    commitS3Fields();
+    setSyncBusy(true);
+    try {
+      await props.onSetupPassphrase(syncPassphrase());
+      setSyncPassphrase('');
+    } finally {
+      setSyncBusy(false);
+    }
+  };
 
   const stopRecording = () => {
     setRecording(false);
@@ -419,6 +511,234 @@ export function SettingsView(props: SettingsViewProps) {
           </button>
         </div>
       </div>
+
+      <Show when={props.syncStatus}>
+        {(sync) => (
+          <>
+            <div class="settings-section-head">
+              <span>Cross-Device Sync</span>
+              <span class="settings-device-tag tabular">{sync().device_id}</span>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-meta">
+                <div class="settings-label">
+                  Sync Backend
+                  <Show when={sync().mode === 's3'}>
+                    <span class="sync-pill" classList={{ ready: sync().s3_has_credentials }}>
+                      {sync().s3_has_credentials ? 'Keys OK' : 'No Keys'}
+                    </span>
+                    <span class="sync-pill" classList={{ ready: sync().s3_has_master_key }}>
+                      {sync().s3_has_master_key ? 'Vault OK' : 'No Passphrase'}
+                    </span>
+                  </Show>
+                </div>
+                <div
+                  class="settings-desc tabular"
+                  classList={{ 'settings-desc-error': !!sync().last_error }}
+                >
+                  {sync().last_error
+                    ? sync().last_error
+                    : sync().mode === 'off'
+                      ? 'Local only · pick Git (config) or S3/R2 (all-in-one E2EE)'
+                      : sync().mode === 'git'
+                        ? !sync().git_repo_initialized
+                          ? 'Run `git init` in ~/.config/beck (local.toml auto-ignored)'
+                          : `Git ${sync().git_remote}/${sync().git_branch} · Last synced ${formatSyncTime(sync().last_sync_ms)}`
+                        : `S3/R2 E2EE (config + state) · Last synced ${formatSyncTime(sync().last_sync_ms)} · ${sync().s3_pending_ops} pending`}
+                </div>
+              </div>
+              <div class="settings-btn-pair">
+                <Show when={sync().mode !== 'off'}>
+                  <button
+                    type="button"
+                    class="settings-action-btn"
+                    onClick={() => props.onTriggerSync()}
+                  >
+                    Sync Now
+                  </button>
+                </Show>
+                <div class="segmented-group">
+                  <button
+                    type="button"
+                    class="segmented-btn"
+                    classList={{ active: sync().mode === 'off' }}
+                    onClick={() => props.onUpdateSync({ mode: 'off' })}
+                  >
+                    Off
+                  </button>
+                  <button
+                    type="button"
+                    class="segmented-btn"
+                    classList={{ active: sync().mode === 'git' }}
+                    onClick={() => props.onUpdateSync({ mode: 'git' })}
+                  >
+                    Git
+                  </button>
+                  <button
+                    type="button"
+                    class="segmented-btn"
+                    classList={{ active: sync().mode === 's3' }}
+                    onClick={() => props.onUpdateSync({ mode: 's3' })}
+                  >
+                    S3 / R2
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <Show when={sync().mode === 'git'}>
+              <div class="sync-config-panel">
+                <div class="sync-grid-2">
+                  <input
+                    class="settings-sync-input"
+                    placeholder="Remote (origin)"
+                    value={gitRemote()}
+                    onInput={(e) => setGitRemote(e.currentTarget.value)}
+                    onBlur={commitGitFields}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') {
+                        commitGitFields();
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                  <input
+                    class="settings-sync-input"
+                    placeholder="Branch (main)"
+                    value={gitBranch()}
+                    onInput={(e) => setGitBranch(e.currentTarget.value)}
+                    onBlur={commitGitFields}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') {
+                        commitGitFields();
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+            </Show>
+
+            <Show when={sync().mode === 's3'}>
+              <div class="sync-config-panel">
+                <div class="sync-grid-2">
+                  <input
+                    class="settings-sync-input"
+                    placeholder="Endpoint (e.g. https://<id>.r2.cloudflarestorage.com)"
+                    value={s3Endpoint()}
+                    onInput={(e) => setS3Endpoint(e.currentTarget.value)}
+                    onBlur={commitS3Fields}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') {
+                        commitS3Fields();
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                  <input
+                    class="settings-sync-input"
+                    placeholder="Bucket name"
+                    value={s3Bucket()}
+                    onInput={(e) => setS3Bucket(e.currentTarget.value)}
+                    onBlur={commitS3Fields}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') {
+                        commitS3Fields();
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                </div>
+                <div class="sync-grid-2">
+                  <input
+                    class="settings-sync-input"
+                    placeholder="Region (auto / us-east-1)"
+                    value={s3Region()}
+                    onInput={(e) => setS3Region(e.currentTarget.value)}
+                    onBlur={commitS3Fields}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') {
+                        commitS3Fields();
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                  <input
+                    class="settings-sync-input"
+                    placeholder="Prefix (beck/)"
+                    value={s3Prefix()}
+                    onInput={(e) => setS3Prefix(e.currentTarget.value)}
+                    onBlur={commitS3Fields}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') {
+                        commitS3Fields();
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                </div>
+                <div class="sync-secret-row">
+                  <input
+                    class="settings-sync-input"
+                    type="password"
+                    placeholder="S3 Access Key (saved to Keychain)"
+                    value={s3AccessKey()}
+                    onInput={(e) => setS3AccessKey(e.currentTarget.value)}
+                    onKeyDown={(e) => e.stopPropagation()}
+                  />
+                  <input
+                    class="settings-sync-input"
+                    type="password"
+                    placeholder="S3 Secret Key"
+                    value={s3SecretKey()}
+                    onInput={(e) => setS3SecretKey(e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') void handleSaveCredentials();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    class="settings-action-btn"
+                    disabled={syncBusy() || !s3AccessKey().trim() || !s3SecretKey().trim()}
+                    onClick={() => void handleSaveCredentials()}
+                  >
+                    Save Keys
+                  </button>
+                </div>
+                <div class="sync-secret-row">
+                  <input
+                    class="settings-sync-input"
+                    type="password"
+                    placeholder="Master Sync Passphrase (Argon2id · same across all Macs)"
+                    value={syncPassphrase()}
+                    onInput={(e) => setSyncPassphrase(e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') void handleSetupPassphrase();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    class="settings-action-btn"
+                    disabled={syncBusy() || syncPassphrase().trim().length < 6}
+                    onClick={() => void handleSetupPassphrase()}
+                  >
+                    {sync().s3_has_master_key ? 'Verify / Update' : 'Set Passphrase'}
+                  </button>
+                </div>
+              </div>
+            </Show>
+          </>
+        )}
+      </Show>
     </div>
   );
 }

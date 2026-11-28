@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fmt;
 
+/// Maximum forward physical clock drift accepted from a remote peer (5 minutes).
+/// Prevents a single misconfigured device clock from poisoning HLC timestamps across all devices.
+pub const MAX_CLOCK_DRIFT_MS: u64 = 5 * 60 * 1000;
+
 /// Hybrid Logical Clock timestamp with lexicographically sortable canonical form:
 /// `{physical_ms:016x}-{logical:04x}-{node_id}`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +83,17 @@ impl HlcClock {
         }
     }
 
+    /// Restores monotonic floor from a previously persisted encoded HLC timestamp so restarts
+    /// never emit timestamps older than already-recorded local operations.
+    pub fn seed_from_encoded(&self, encoded: &str) {
+        if let Ok(ts) = HlcTimestamp::parse(encoded) {
+            let mut guard = self.state.lock();
+            if (ts.physical_ms, ts.logical) > *guard {
+                *guard = (ts.physical_ms, ts.logical);
+            }
+        }
+    }
+
     pub fn node_id(&self) -> &str {
         &self.node_id
     }
@@ -105,15 +120,21 @@ impl HlcClock {
     }
 
     pub fn receive(&self, remote: &HlcTimestamp) -> HlcTimestamp {
-        let now_ms = current_unix_ms();
+        self.receive_at(remote, current_unix_ms())
+    }
+
+    pub fn receive_at(&self, remote: &HlcTimestamp, now_ms: u64) -> HlcTimestamp {
+        let clamped_remote_phys = remote
+            .physical_ms
+            .min(now_ms.saturating_add(MAX_CLOCK_DRIFT_MS));
         let mut guard = self.state.lock();
         let (last_phys, last_log) = *guard;
-        let max_phys = now_ms.max(last_phys).max(remote.physical_ms);
-        let log = if max_phys == last_phys && max_phys == remote.physical_ms {
+        let max_phys = now_ms.max(last_phys).max(clamped_remote_phys);
+        let log = if max_phys == last_phys && max_phys == clamped_remote_phys {
             last_log.max(remote.logical).saturating_add(1)
         } else if max_phys == last_phys {
             last_log.saturating_add(1)
-        } else if max_phys == remote.physical_ms {
+        } else if max_phys == clamped_remote_phys {
             remote.logical.saturating_add(1)
         } else {
             0
@@ -151,14 +172,37 @@ mod tests {
     }
 
     #[test]
-    fn hlc_receive_advances_past_remote() {
+    fn hlc_receive_advances_past_remote_and_clamps_excessive_drift() {
         let clock = HlcClock::new("mac-b");
-        let remote = HlcTimestamp {
-            physical_ms: 9_999_999_999_999,
+        let now = 1_700_000_000_000u64;
+        let remote_within_drift = HlcTimestamp {
+            physical_ms: now + 30_000,
             logical: 7,
             node_id: "mac-a".to_string(),
         };
-        let local = clock.receive(&remote);
-        assert!(local > remote);
+        let local = clock.receive_at(&remote_within_drift, now);
+        assert!(local > remote_within_drift);
+
+        // A rogue peer 10 years in the future must be clamped within MAX_CLOCK_DRIFT_MS
+        let rogue_remote = HlcTimestamp {
+            physical_ms: now + 10 * 365 * 24 * 60 * 60 * 1000,
+            logical: 1,
+            node_id: "rogue".to_string(),
+        };
+        let clamped = clock.receive_at(&rogue_remote, now);
+        assert!(clamped.physical_ms <= now + MAX_CLOCK_DRIFT_MS);
+    }
+
+    #[test]
+    fn hlc_seed_prevents_restart_regression() {
+        let clock = HlcClock::new("mac-a");
+        let seeded = HlcTimestamp {
+            physical_ms: 2_000_000,
+            logical: 5,
+            node_id: "mac-a".to_string(),
+        };
+        clock.seed_from_encoded(&seeded.encode());
+        let next = clock.tick_at(1_500_000);
+        assert!(next > seeded);
     }
 }
