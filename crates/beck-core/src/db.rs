@@ -372,11 +372,13 @@ impl StateDb {
             clock.seed_from_encoded(&max_hlc);
         }
 
-        Ok(Self {
+        let db = Self {
             conn: Mutex::new(conn),
             clock,
             blobs,
-        })
+        };
+        let _ = db.deduplicate_clipboard_history();
+        Ok(db)
     }
 
     pub fn device_id(&self) -> &str {
@@ -953,7 +955,8 @@ impl StateDb {
         source_app_name: Option<&str>,
     ) -> Result<ClipboardEntry> {
         let bytes = text.as_bytes();
-        let content_hash = BlobStore::hash_bytes(bytes);
+        let normalized = normalize_text_for_hash(text);
+        let content_hash = BlobStore::hash_bytes(normalized.as_bytes());
         let color = parse_color(text.trim());
         let kind = explicit_kind.unwrap_or_else(|| {
             if color.is_some() {
@@ -1054,11 +1057,27 @@ impl StateDb {
         let (id, pinned, created_ms) = if let Some((eid, epin, ecreated)) = existing {
             tx.execute(
                 "UPDATE clipboard_items
-                 SET updated_ms = ?1, deleted = 0, hlc = ?2,
-                     source_bundle_id = COALESCE(?3, source_bundle_id),
-                     source_app_name = COALESCE(?4, source_app_name)
-                 WHERE id = ?5",
-                params![now_ms as i64, &hlc, source_bundle_id, source_app_name, &eid],
+                 SET text_preview = ?1,
+                     inline_content = ?2,
+                     blob_hash = ?3,
+                     byte_size = ?4,
+                     updated_ms = ?5,
+                     deleted = 0,
+                     hlc = ?6,
+                     source_bundle_id = COALESCE(?7, source_bundle_id),
+                     source_app_name = COALESCE(?8, source_app_name)
+                 WHERE id = ?9",
+                params![
+                    &text_preview,
+                    &inline_content,
+                    &blob_hash,
+                    byte_size as i64,
+                    now_ms as i64,
+                    &hlc,
+                    source_bundle_id,
+                    source_app_name,
+                    &eid
+                ],
             )?;
             // Refresh FTS cleanly in case this item was previously deleted
             tx.execute("DELETE FROM clipboard_fts WHERE id = ?1", params![&eid])?;
@@ -1146,7 +1165,7 @@ impl StateDb {
             let escaped = q.replace('"', "");
             let fts_query = format!("\"{escaped}\"*");
             let mut stmt = conn.prepare(
-                "SELECT c.id, c.kind, c.text_preview, c.inline_content, c.blob_hash, c.content_hash,
+                "SELECT DISTINCT c.id, c.kind, c.text_preview, c.inline_content, c.blob_hash, c.content_hash,
                         c.byte_size, c.image_width, c.image_height, c.color_hex,
                         c.source_bundle_id, c.source_app_name, c.pinned, c.created_ms, c.updated_ms, c.hlc
                  FROM clipboard_items c
@@ -1205,6 +1224,115 @@ impl StateDb {
             return Ok(String::from_utf8_lossy(&bytes).to_string());
         }
         Ok(entry.text_preview.clone())
+    }
+
+    /// Bumps an existing clipboard entry to the top of history without duplicating or
+    /// overwriting its original source app metadata (used when copying from history).
+    pub fn touch_clipboard_item(&self, id: &str) -> Result<bool> {
+        let now_ms = current_unix_ms();
+        let hlc = self.clock.tick().encode();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let existing: Option<ClipboardEntry> = tx
+            .query_row(
+                "SELECT id, kind, text_preview, inline_content, blob_hash, content_hash,
+                        byte_size, image_width, image_height, color_hex,
+                        source_bundle_id, source_app_name, pinned, created_ms, updated_ms, hlc
+                 FROM clipboard_items WHERE id = ?1 AND deleted = 0",
+                params![id],
+                row_to_clipboard,
+            )
+            .optional()?;
+        let Some(mut entry) = existing else {
+            return Ok(false);
+        };
+        tx.execute(
+            "UPDATE clipboard_items SET updated_ms = ?1, hlc = ?2 WHERE id = ?3",
+            params![now_ms as i64, &hlc, id],
+        )?;
+        entry.updated_ms = now_ms;
+        entry.hlc = hlc.clone();
+        insert_oplog(&tx, &hlc, "clipboard_upsert", &entry.content_hash, &entry)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Idempotent deduplication pass across live clipboard entries (merges rows whose
+    /// normalized text or image hash match, keeping the pinned / most recent entry).
+    pub fn deduplicate_clipboard_history(&self) -> Result<usize> {
+        let entries = self.list_clipboard("", 10_000)?;
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut duplicates: Vec<(String, String)> = Vec::new();
+        let mut rehash: Vec<(String, String)> = Vec::new();
+
+        for entry in &entries {
+            let canonical_hash = if entry.kind == ClipboardKind::Image {
+                entry
+                    .blob_hash
+                    .clone()
+                    .unwrap_or_else(|| entry.content_hash.clone())
+            } else {
+                let full_text = self
+                    .load_clipboard_full_text(entry)
+                    .unwrap_or_else(|_| entry.text_preview.clone());
+                let normalized = normalize_text_for_hash(&full_text);
+                BlobStore::hash_bytes(normalized.as_bytes())
+            };
+
+            if !seen.insert(canonical_hash.clone()) {
+                duplicates.push((entry.id.clone(), entry.content_hash.clone()));
+            } else if entry.kind != ClipboardKind::Image && entry.content_hash != canonical_hash {
+                rehash.push((entry.id.clone(), canonical_hash));
+            }
+        }
+
+        if duplicates.is_empty() && rehash.is_empty() {
+            return Ok(0);
+        }
+
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+
+        for (dup_id, dup_hash) in &duplicates {
+            let hlc = self.clock.tick().encode();
+            tx.execute(
+                "UPDATE clipboard_items SET deleted = 1, hlc = ?1 WHERE id = ?2",
+                params![&hlc, dup_id],
+            )?;
+            tx.execute("DELETE FROM clipboard_fts WHERE id = ?1", params![dup_id])?;
+            insert_oplog(
+                &tx,
+                &hlc,
+                "clipboard_delete",
+                dup_hash,
+                &serde_json::json!({ "id": dup_id, "content_hash": dup_hash }),
+            )?;
+        }
+
+        for (win_id, new_hash) in &rehash {
+            tx.execute(
+                "DELETE FROM clipboard_items WHERE content_hash = ?1 AND deleted = 1 AND id != ?2",
+                params![new_hash, win_id],
+            )?;
+            let conflict: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM clipboard_items WHERE content_hash = ?1 AND id != ?2)",
+                    params![new_hash, win_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(1)
+                != 0;
+            if !conflict {
+                let hlc = self.clock.tick().encode();
+                tx.execute(
+                    "UPDATE clipboard_items SET content_hash = ?1, hlc = ?2 WHERE id = ?3",
+                    params![new_hash, &hlc, win_id],
+                )?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(duplicates.len())
     }
 
     pub fn toggle_clipboard_pin(&self, id: &str) -> Result<bool> {
@@ -2116,6 +2244,13 @@ fn write_config_file_atomic(
     Ok(())
 }
 
+fn normalize_text_for_hash(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_string()
+}
+
 fn row_to_clipboard(r: &rusqlite::Row<'_>) -> rusqlite::Result<ClipboardEntry> {
     Ok(ClipboardEntry {
         id: r.get(0)?,
@@ -2315,6 +2450,56 @@ mod tests {
                 .count,
             3
         );
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn clipboard_deduplicates_whitespace_and_touch_preserves_source() {
+        let base = std::env::temp_dir().join(format!("beck-dedup-test-{}", uuid::Uuid::new_v4()));
+        let blobs = BlobStore::new(base.join("blobs")).unwrap();
+        let db = StateDb::open(&base.join("state.db"), blobs, "node-dedup").unwrap();
+
+        let first = db
+            .record_clipboard_text("hello world\r\n", None, Some("com.apple.Terminal"), Some("Terminal"))
+            .unwrap();
+        let second = db
+            .record_clipboard_text("  hello world  ", None, Some("com.apple.Safari"), Some("Safari"))
+            .unwrap();
+        assert_eq!(first.id, second.id);
+        assert_eq!(db.list_clipboard("", 10).unwrap().len(), 1);
+
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let other = db
+            .record_clipboard_text("second entry", None, Some("com.apple.Notes"), Some("Notes"))
+            .unwrap();
+        assert_eq!(db.list_clipboard("", 10).unwrap().len(), 2);
+        assert_eq!(db.list_clipboard("", 10).unwrap()[0].id, other.id);
+
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(db.touch_clipboard_item(&first.id).unwrap());
+        let list = db.list_clipboard("", 10).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, first.id);
+        assert_eq!(list[0].source_app_name.as_deref(), Some("Safari"));
+
+        // Simulate legacy DB with non-normalized duplicate rows and verify startup dedup merges them
+        {
+            let conn = db.conn.lock();
+            conn.execute(
+                "INSERT INTO clipboard_items(
+                    id, kind, text_preview, inline_content, blob_hash, content_hash,
+                    byte_size, source_app_name, pinned, created_ms, updated_ms, deleted, hlc
+                ) VALUES ('legacy-dup', 'text', 'second entry', 'second entry\n', NULL, 'legacy-raw-hash',
+                          13, 'Notes', 0, 1000, 1000, 0, '0000000000001-0000-old')",
+                [],
+            )
+            .unwrap();
+        }
+        assert_eq!(db.list_clipboard("", 10).unwrap().len(), 3);
+        let removed = db.deduplicate_clipboard_history().unwrap();
+        assert_eq!(removed, 1);
+        assert_eq!(db.list_clipboard("", 10).unwrap().len(), 2);
+
         let _ = std::fs::remove_dir_all(base);
     }
 }

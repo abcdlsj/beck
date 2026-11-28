@@ -222,8 +222,10 @@ async fn execute_split_item(
                 if copy_only {
                     daemon
                         .platform
-                        .write_clipboard_image(&bytes)
+                        .write_clipboard_image_internal(&bytes)
                         .map_err(|e| e.to_string())?;
+                    let _ = daemon.db.touch_clipboard_item(&entry.id);
+                    daemon.schedule_s3_push();
                     return Ok("Copied image".into());
                 } else {
                     tokio::time::sleep(std::time::Duration::from_millis(45)).await;
@@ -242,8 +244,10 @@ async fn execute_split_item(
             if copy_only {
                 daemon
                     .platform
-                    .write_clipboard_text(&text)
+                    .write_clipboard_text_internal(&text)
                     .map_err(|e| e.to_string())?;
+                let _ = daemon.db.touch_clipboard_item(&entry.id);
+                daemon.schedule_s3_push();
                 Ok("Copied".into())
             } else {
                 tokio::time::sleep(std::time::Duration::from_millis(45)).await;

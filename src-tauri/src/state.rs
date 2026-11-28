@@ -1990,18 +1990,11 @@ impl BeckDaemon {
         let mut actions = Vec::new();
         match source {
             "clipboard" => {
-                let copy_primary = self.workspace.read().config.clipboard.is_copy_on_enter();
-                if copy_primary {
+                if self.workspace.read().config.clipboard.is_copy_on_enter() {
                     actions.push(SecondaryAction {
                         id: "copy".into(),
                         title: "Copy to Clipboard".into(),
                         shortcut: Some("↵".into()),
-                        danger: false,
-                    });
-                    actions.push(SecondaryAction {
-                        id: "inject".into(),
-                        title: "Paste to Active App".into(),
-                        shortcut: Some("⌘↵".into()),
                         danger: false,
                     });
                 } else {
@@ -2009,12 +2002,6 @@ impl BeckDaemon {
                         id: "inject".into(),
                         title: "Paste to Active App".into(),
                         shortcut: Some("↵".into()),
-                        danger: false,
-                    });
-                    actions.push(SecondaryAction {
-                        id: "copy".into(),
-                        title: "Copy to Clipboard Only".into(),
-                        shortcut: Some("⌘↵".into()),
                         danger: false,
                     });
                 }

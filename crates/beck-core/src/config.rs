@@ -77,17 +77,17 @@ impl Default for GeneralConfig {
 pub struct ClipboardConfig {
     pub retention_days: u32,
     pub max_items: usize,
-    /// Action on Enter in Clipboard History: "paste" | "copy"
+    /// Action on Enter in Clipboard History: "copy" | "paste"
     pub enter_action: String,
     pub blacklist_bundle_ids: Vec<String>,
 }
 
 impl ClipboardConfig {
     pub fn normalized_enter_action(&self) -> &'static str {
-        if self.enter_action.trim().eq_ignore_ascii_case("copy") {
-            "copy"
-        } else {
+        if self.enter_action.trim().eq_ignore_ascii_case("paste") {
             "paste"
+        } else {
+            "copy"
         }
     }
 
@@ -101,7 +101,7 @@ impl Default for ClipboardConfig {
         Self {
             retention_days: 30,
             max_items: 2000,
-            enter_action: "paste".to_string(),
+            enter_action: "copy".to_string(),
             blacklist_bundle_ids: vec![
                 "com.agilebits.onepassword7".into(),
                 "com.1password.1password".into(),
@@ -714,8 +714,8 @@ mod tests {
 
         let loaded = LoadedWorkspaceConfig::load(&paths).unwrap();
         assert_eq!(loaded.config.general.hotkey, "Option+Space");
-        assert_eq!(loaded.config.clipboard.normalized_enter_action(), "paste");
-        assert!(!loaded.config.clipboard.is_copy_on_enter());
+        assert_eq!(loaded.config.clipboard.normalized_enter_action(), "copy");
+        assert!(loaded.config.clipboard.is_copy_on_enter());
         assert_eq!(loaded.snippets.len(), 3);
         assert_eq!(loaded.prompts.len(), 2);
         assert_eq!(loaded.scripts.len(), 1);
@@ -726,15 +726,15 @@ mod tests {
         // Machine-local `local.toml` deep-merges over `config.toml` without wiping sibling keys
         fs::write(
             paths.local_config_file(),
-            "[general]\nhotkey = \"Command+Space\"\n[clipboard]\nenter_action = \"copy\"\n",
+            "[general]\nhotkey = \"Command+Space\"\n[clipboard]\nenter_action = \"paste\"\n",
         )
         .unwrap();
         let overridden = LoadedWorkspaceConfig::load(&paths).unwrap();
         assert_eq!(overridden.config.general.hotkey, "Command+Space");
         assert_eq!(overridden.config.general.theme, "system");
         assert_eq!(overridden.config.general.shuangpin_scheme, "xiaohe");
-        assert_eq!(overridden.config.clipboard.normalized_enter_action(), "copy");
-        assert!(overridden.config.clipboard.is_copy_on_enter());
+        assert_eq!(overridden.config.clipboard.normalized_enter_action(), "paste");
+        assert!(!overridden.config.clipboard.is_copy_on_enter());
         assert_eq!(overridden.config.clipboard.retention_days, 30);
 
         let _ = fs::remove_dir_all(base);

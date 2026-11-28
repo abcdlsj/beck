@@ -108,7 +108,7 @@ export default function App() {
     hotkey: 'Option+Space',
     shuangpin_scheme: 'xiaohe',
     retention_days: 30,
-    clipboard_enter_action: 'paste',
+    clipboard_enter_action: 'copy',
     config_path: '~/.config/beck/config.toml',
   });
   const [syncStatus, setSyncStatus] = createSignal<SyncStatusSnapshot | null>(null);
@@ -429,8 +429,8 @@ export default function App() {
     if (!item) return;
     const source = splitSource();
     const copyOnly =
-      source === 'clipboard' && settings().clipboard_enter_action === 'copy'
-        ? !secondary
+      source === 'clipboard'
+        ? settings().clipboard_enter_action !== 'paste'
         : secondary;
     try {
       await api.executeSplitItem(source, item.id, copyOnly);
@@ -689,7 +689,7 @@ export default function App() {
         showFeedback(`Retention: ${next.retention_days}d`);
       } else if (patch.clipboard_enter_action) {
         showFeedback(
-          `Clipboard ↵: ${next.clipboard_enter_action === 'copy' ? 'Copy Only' : 'Paste'}`,
+          `Clipboard ↵: ${next.clipboard_enter_action === 'paste' ? 'Paste' : 'Copy'}`,
         );
       }
     } catch (err) {
@@ -1199,13 +1199,12 @@ export default function App() {
     if (m === 'split') {
       const count = splitItems().length;
       const isClip = splitSource() === 'clipboard';
-      const clipCopyPrimary = isClip && settings().clipboard_enter_action === 'copy';
+      const clipCopy = settings().clipboard_enter_action !== 'paste';
       return {
         summary: `${count} ${count === 1 ? 'item' : 'items'}`,
-        primary: count > 0 ? (isClip ? (clipCopyPrimary ? 'Copy' : 'Paste') : 'Insert') : 'Back',
+        primary: count > 0 ? (isClip ? (clipCopy ? 'Copy' : 'Paste') : 'Insert') : 'Back',
         primaryKeycap: count > 0 ? '↵' : '⎋',
-        secondary:
-          count > 0 ? (isClip ? (clipCopyPrimary ? 'Paste' : 'Copy Only') : 'Copy Only') : null,
+        secondary: count > 0 && !isClip ? 'Copy Only' : null,
         secondaryKeycap: '⌘↵',
         danger: false,
       };
@@ -1461,7 +1460,7 @@ export default function App() {
       void api.streamFinishAction(canvasContent(), true);
     } else if (m === 'slots') {
       void submitSlots(true);
-    } else if (m === 'split' && splitItems().length > 0) {
+    } else if (m === 'split' && splitSource() !== 'clipboard' && splitItems().length > 0) {
       void executeSplitAt(splitIdx(), true);
     } else if (m === 'root' && totalRootCount() > 0) {
       void executeRootAt(rootIdx(), true);

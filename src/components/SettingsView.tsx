@@ -52,8 +52,8 @@ const SHUANGPIN_OPTIONS = [
 const RETENTION_OPTIONS = [7, 30, 90, 365] as const;
 
 const CLIPBOARD_ENTER_OPTIONS = [
+  { value: 'copy', label: 'Copy' },
   { value: 'paste', label: 'Paste' },
-  { value: 'copy', label: 'Copy Only' },
 ] as const;
 
 const INTERFACE_FONT_PRESETS = [
@@ -510,7 +510,7 @@ export function SettingsView(props: SettingsViewProps) {
       <div class="settings-row">
         <div class="settings-meta">
           <div class="settings-label">Clipboard Enter Action</div>
-          <div class="settings-desc">Action on ↵ in Clipboard History (⌘↵ runs the alternate)</div>
+          <div class="settings-desc">Choose whether ↵ copies to clipboard or pastes to the active app</div>
         </div>
         <div class="segmented-group">
           <For each={CLIPBOARD_ENTER_OPTIONS}>
