@@ -20,6 +20,11 @@ interface SettingsViewProps {
   onRecordingChange: (recording: boolean) => void;
 }
 
+function formatDeviceLabel(deviceId: string): string {
+  const short = deviceId.replace(/^dev-/, '').slice(0, 8);
+  return `Device ID · ${short}`;
+}
+
 function formatSyncTime(ms: number | null): string {
   if (!ms) return 'Never';
   const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
@@ -517,7 +522,12 @@ export function SettingsView(props: SettingsViewProps) {
           <>
             <div class="settings-section-head">
               <span>Cross-Device Sync</span>
-              <span class="settings-device-tag tabular">{sync().device_id}</span>
+              <span
+                class="settings-device-tag tabular"
+                title={`Unique sync device ID: ${sync().device_id}`}
+              >
+                {formatDeviceLabel(sync().device_id)}
+              </span>
             </div>
 
             <div class="settings-row">
