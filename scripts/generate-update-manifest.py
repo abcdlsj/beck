@@ -15,9 +15,36 @@ import hashlib
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
+
+
+def resolve_openssl() -> str:
+    """Prefer OpenSSL 3+ over macOS LibreSSL (which lacks `pkeyutl -rawin`)."""
+    candidates = [
+        os.environ.get("OPENSSL_BIN", ""),
+        "/opt/homebrew/opt/openssl@3/bin/openssl",
+        "/usr/local/opt/openssl@3/bin/openssl",
+        "/opt/homebrew/bin/openssl",
+        shutil.which("openssl") or "openssl",
+    ]
+    for cand in candidates:
+        if not cand:
+            continue
+        if os.path.sep in cand and not os.path.isfile(cand):
+            continue
+        try:
+            out = subprocess.run([cand, "version"], capture_output=True, text=True, check=True).stdout
+            if "OpenSSL" in out:
+                return cand
+        except Exception:
+            continue
+    return "openssl"
+
+
+OPENSSL_BIN = resolve_openssl()
 
 
 def sha256_file(path: pathlib.Path) -> tuple[str, int]:
@@ -40,7 +67,7 @@ def openssl_sign_raw(key_path: pathlib.Path, data: bytes) -> str:
     try:
         res = subprocess.run(
             [
-                "openssl",
+                OPENSSL_BIN,
                 "pkeyutl",
                 "-sign",
                 "-inkey",
@@ -68,7 +95,7 @@ def openssl_verify_raw(pub_pem_path: pathlib.Path, data: bytes, sig_b64: str) ->
     try:
         subprocess.run(
             [
-                "openssl",
+                OPENSSL_BIN,
                 "pkeyutl",
                 "-verify",
                 "-pubin",
@@ -148,7 +175,7 @@ def main() -> int:
 
         # Derive public PEM for immediate self-verification.
         subprocess.run(
-            ["openssl", "pkey", "-in", str(key_path), "-pubout", "-out", str(pub_path)],
+            [OPENSSL_BIN, "pkey", "-in", str(key_path), "-pubout", "-out", str(pub_path)],
             check=True,
             capture_output=True,
         )
