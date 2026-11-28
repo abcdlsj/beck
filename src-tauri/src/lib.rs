@@ -23,6 +23,7 @@ fn get_bootstrap_state(daemon: State<'_, Arc<BeckDaemon>>) -> BootstrapState {
         interface_font: ws.config.general.interface_font.clone(),
         text_font: ws.config.general.text_font.clone(),
         hotkey: ws.config.general.hotkey.clone(),
+        clipboard_enter_action: ws.config.clipboard.normalized_enter_action().to_string(),
         config_path: daemon.paths.config_file().to_string_lossy().to_string(),
         frontmost_app: ctx.frontmost_app_name.clone(),
         has_selection: ctx

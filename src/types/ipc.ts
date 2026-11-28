@@ -14,6 +14,7 @@ export interface BootstrapState {
   interface_font: string;
   text_font: string;
   hotkey: string;
+  clipboard_enter_action: 'paste' | 'copy' | string;
   config_path: string;
   frontmost_app: string | null;
   has_selection: boolean;
@@ -63,6 +64,7 @@ export interface SettingsSnapshot {
   hotkey: string;
   shuangpin_scheme: 'xiaohe' | 'microsoft' | 'none' | string;
   retention_days: number;
+  clipboard_enter_action: 'paste' | 'copy' | string;
   config_path: string;
 }
 
@@ -73,6 +75,7 @@ export interface SettingsPatch {
   hotkey?: string;
   shuangpin_scheme?: string;
   retention_days?: number;
+  clipboard_enter_action?: 'paste' | 'copy' | string;
 }
 
 export type SyncMode = 'off' | 'git' | 's3';
@@ -256,6 +259,7 @@ export interface WakePayload {
   theme: string;
   interface_font: string;
   text_font: string;
+  clipboard_enter_action: 'paste' | 'copy' | string;
   prebuffered: string;
   frontmost_app: string | null;
   has_selection: boolean;

@@ -161,6 +161,7 @@ shuangpin_scheme = "xiaohe" # "xiaohe" | "microsoft" | "none"
 [clipboard]
 retention_days = 30
 max_items = 2000
+enter_action = "paste" # "paste" | "copy"
 blacklist_bundle_ids = [
   "com.agilebits.onepassword7",
   "com.1password.1password",

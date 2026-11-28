@@ -39,6 +39,7 @@ pub struct BootstrapState {
     pub interface_font: String,
     pub text_font: String,
     pub hotkey: String,
+    pub clipboard_enter_action: String,
     pub config_path: String,
     pub frontmost_app: Option<String>,
     pub has_selection: bool,
@@ -70,6 +71,7 @@ pub struct SettingsSnapshot {
     pub hotkey: String,
     pub shuangpin_scheme: String,
     pub retention_days: u32,
+    pub clipboard_enter_action: String,
     pub config_path: String,
 }
 
@@ -81,6 +83,7 @@ pub struct SettingsPatch {
     pub hotkey: Option<String>,
     pub shuangpin_scheme: Option<String>,
     pub retention_days: Option<u32>,
+    pub clipboard_enter_action: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -205,6 +208,7 @@ pub struct WakePayload {
     pub theme: String,
     pub interface_font: String,
     pub text_font: String,
+    pub clipboard_enter_action: String,
     pub prebuffered: String,
     pub frontmost_app: Option<String>,
     pub has_selection: bool,
@@ -910,12 +914,13 @@ impl BeckDaemon {
             tap.set_panel_visible(true);
         }
 
-        let (theme, interface_font, text_font) = {
+        let (theme, interface_font, text_font, clipboard_enter_action) = {
             let ws = self.workspace.read();
             (
                 ws.config.general.theme.clone(),
                 ws.config.general.interface_font.clone(),
                 ws.config.general.text_font.clone(),
+                ws.config.clipboard.normalized_enter_action().to_string(),
             )
         };
         let prebuffered = self
@@ -959,6 +964,7 @@ impl BeckDaemon {
                 theme,
                 interface_font,
                 text_font,
+                clipboard_enter_action,
                 prebuffered,
                 frontmost_app,
                 has_selection,
@@ -1161,6 +1167,7 @@ impl BeckDaemon {
             hotkey: ws.config.general.hotkey.clone(),
             shuangpin_scheme: ws.config.general.shuangpin_scheme.clone(),
             retention_days: ws.config.clipboard.retention_days,
+            clipboard_enter_action: ws.config.clipboard.normalized_enter_action().to_string(),
             config_path: self.paths.config_file().to_string_lossy().to_string(),
         }
     }
@@ -1207,6 +1214,11 @@ impl BeckDaemon {
             if let Some(days) = patch.retention_days {
                 ws.config.clipboard.retention_days = days.clamp(1, 3650);
             }
+            if let Some(action) = patch.clipboard_enter_action {
+                if matches!(action.as_str(), "paste" | "copy") {
+                    ws.config.clipboard.enter_action = action;
+                }
+            }
             ws.config.save(&self.paths.config_file())?;
             SettingsSnapshot {
                 theme: ws.config.general.theme.clone(),
@@ -1215,6 +1227,7 @@ impl BeckDaemon {
                 hotkey: ws.config.general.hotkey.clone(),
                 shuangpin_scheme: ws.config.general.shuangpin_scheme.clone(),
                 retention_days: ws.config.clipboard.retention_days,
+                clipboard_enter_action: ws.config.clipboard.normalized_enter_action().to_string(),
                 config_path: self.paths.config_file().to_string_lossy().to_string(),
             }
         };
@@ -1977,18 +1990,34 @@ impl BeckDaemon {
         let mut actions = Vec::new();
         match source {
             "clipboard" => {
-                actions.push(SecondaryAction {
-                    id: "inject".into(),
-                    title: "Paste to Active App".into(),
-                    shortcut: Some("↵".into()),
-                    danger: false,
-                });
-                actions.push(SecondaryAction {
-                    id: "copy".into(),
-                    title: "Copy to Clipboard Only".into(),
-                    shortcut: Some("⌘↵".into()),
-                    danger: false,
-                });
+                let copy_primary = self.workspace.read().config.clipboard.is_copy_on_enter();
+                if copy_primary {
+                    actions.push(SecondaryAction {
+                        id: "copy".into(),
+                        title: "Copy to Clipboard".into(),
+                        shortcut: Some("↵".into()),
+                        danger: false,
+                    });
+                    actions.push(SecondaryAction {
+                        id: "inject".into(),
+                        title: "Paste to Active App".into(),
+                        shortcut: Some("⌘↵".into()),
+                        danger: false,
+                    });
+                } else {
+                    actions.push(SecondaryAction {
+                        id: "inject".into(),
+                        title: "Paste to Active App".into(),
+                        shortcut: Some("↵".into()),
+                        danger: false,
+                    });
+                    actions.push(SecondaryAction {
+                        id: "copy".into(),
+                        title: "Copy to Clipboard Only".into(),
+                        shortcut: Some("⌘↵".into()),
+                        danger: false,
+                    });
+                }
                 if let Ok(Some(entry)) = self.db.get_clipboard_item(item_id) {
                     if entry.kind == ClipboardKind::Color {
                         for fmt in ["HEX", "RGB", "HSL", "OKLCH"] {

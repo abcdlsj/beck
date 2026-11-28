@@ -108,6 +108,7 @@ export default function App() {
     hotkey: 'Option+Space',
     shuangpin_scheme: 'xiaohe',
     retention_days: 30,
+    clipboard_enter_action: 'paste',
     config_path: '~/.config/beck/config.toml',
   });
   const [syncStatus, setSyncStatus] = createSignal<SyncStatusSnapshot | null>(null);
@@ -423,11 +424,16 @@ export default function App() {
     }
   };
 
-  const executeSplitAt = async (idx: number, copyOnly: boolean) => {
+  const executeSplitAt = async (idx: number, secondary: boolean) => {
     const item = splitItems()[idx];
     if (!item) return;
+    const source = splitSource();
+    const copyOnly =
+      source === 'clipboard' && settings().clipboard_enter_action === 'copy'
+        ? !secondary
+        : secondary;
     try {
-      await api.executeSplitItem(splitSource(), item.id, copyOnly);
+      await api.executeSplitItem(source, item.id, copyOnly);
     } catch (err) {
       showFeedback(String(err), true);
     }
@@ -681,6 +687,10 @@ export default function App() {
         showFeedback(`Shuangpin: ${next.shuangpin_scheme}`);
       } else if (patch.retention_days) {
         showFeedback(`Retention: ${next.retention_days}d`);
+      } else if (patch.clipboard_enter_action) {
+        showFeedback(
+          `Clipboard ↵: ${next.clipboard_enter_action === 'copy' ? 'Copy Only' : 'Paste'}`,
+        );
       }
     } catch (err) {
       showFeedback(String(err), true);
@@ -1015,6 +1025,13 @@ export default function App() {
       themePref = payload.theme;
       applyTheme(payload.theme);
       applyFonts(payload.interface_font, payload.text_font);
+      setSettings((prev) => ({
+        ...prev,
+        theme: payload.theme,
+        interface_font: payload.interface_font,
+        text_font: payload.text_font,
+        clipboard_enter_action: payload.clipboard_enter_action,
+      }));
       setFrontmostApp(payload.frontmost_app);
       setSelectionChars(payload.selection_chars);
       clearCmdHold();
@@ -1136,6 +1153,15 @@ export default function App() {
       themePref = boot.theme;
       applyTheme(boot.theme);
       applyFonts(boot.interface_font, boot.text_font);
+      setSettings((prev) => ({
+        ...prev,
+        theme: boot.theme,
+        interface_font: boot.interface_font,
+        text_font: boot.text_font,
+        hotkey: boot.hotkey,
+        clipboard_enter_action: boot.clipboard_enter_action,
+        config_path: boot.config_path,
+      }));
       setFrontmostApp(boot.frontmost_app);
       setSelectionChars(boot.selection_chars);
       await runRootQuery('');
@@ -1173,11 +1199,13 @@ export default function App() {
     if (m === 'split') {
       const count = splitItems().length;
       const isClip = splitSource() === 'clipboard';
+      const clipCopyPrimary = isClip && settings().clipboard_enter_action === 'copy';
       return {
         summary: `${count} ${count === 1 ? 'item' : 'items'}`,
-        primary: count > 0 ? (isClip ? 'Paste' : 'Insert') : 'Back',
+        primary: count > 0 ? (isClip ? (clipCopyPrimary ? 'Copy' : 'Paste') : 'Insert') : 'Back',
         primaryKeycap: count > 0 ? '↵' : '⎋',
-        secondary: count > 0 ? 'Copy Only' : null,
+        secondary:
+          count > 0 ? (isClip ? (clipCopyPrimary ? 'Paste' : 'Copy Only') : 'Copy Only') : null,
         secondaryKeycap: '⌘↵',
         danger: false,
       };
@@ -1519,7 +1547,7 @@ export default function App() {
             selectedIndex={splitIdx()}
             preview={splitPreview()}
             onSelect={setSplitIdx}
-            onExecute={(idx, copyOnly) => void executeSplitAt(idx, copyOnly)}
+            onExecute={(idx, secondary) => void executeSplitAt(idx, secondary)}
             onCopyColor={(fmt) => {
               const id = splitItems()[splitIdx()]?.id;
               if (id) void runDirectSecondaryAction(splitSource(), id, `copy_color:${fmt}`);

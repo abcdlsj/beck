@@ -9,7 +9,7 @@ interface SplitInspectorProps {
   selectedIndex: number;
   preview: SplitPreviewResponse | null;
   onSelect: (idx: number) => void;
-  onExecute: (idx: number, copyOnly: boolean) => void;
+  onExecute: (idx: number, secondary: boolean) => void;
   onCopyColor?: (format: 'hex' | 'rgb' | 'hsl' | 'oklch') => void;
   previewScrollRef: (el: HTMLDivElement) => void;
 }

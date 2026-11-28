@@ -51,6 +51,11 @@ const SHUANGPIN_OPTIONS = [
 
 const RETENTION_OPTIONS = [7, 30, 90, 365] as const;
 
+const CLIPBOARD_ENTER_OPTIONS = [
+  { value: 'paste', label: 'Paste' },
+  { value: 'copy', label: 'Copy Only' },
+] as const;
+
 const INTERFACE_FONT_PRESETS = [
   'Avenir Next',
   'SF Pro Text',
@@ -496,6 +501,27 @@ export function SettingsView(props: SettingsViewProps) {
                 onClick={() => props.onUpdate({ retention_days: days })}
               >
                 {days}d
+              </button>
+            )}
+          </For>
+        </div>
+      </div>
+
+      <div class="settings-row">
+        <div class="settings-meta">
+          <div class="settings-label">Clipboard Enter Action</div>
+          <div class="settings-desc">Action on ↵ in Clipboard History (⌘↵ runs the alternate)</div>
+        </div>
+        <div class="segmented-group">
+          <For each={CLIPBOARD_ENTER_OPTIONS}>
+            {(opt) => (
+              <button
+                type="button"
+                class="segmented-btn"
+                classList={{ active: props.settings.clipboard_enter_action === opt.value }}
+                onClick={() => props.onUpdate({ clipboard_enter_action: opt.value })}
+              >
+                {opt.label}
               </button>
             )}
           </For>
