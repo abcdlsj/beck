@@ -136,7 +136,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "beck"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "beck-core"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "beck-platform"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "beck-core",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "beck-sync"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "anyhow",
  "argon2",

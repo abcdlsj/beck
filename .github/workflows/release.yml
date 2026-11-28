@@ -46,7 +46,7 @@ jobs:
       - name: Package release artifacts & checksums
         id: pkg
         run: |
-          TAG="${GITHUB_REF_NAME:-v0.3.2}"
+          TAG="${GITHUB_REF_NAME:-v0.3.3}"
           mkdir -p release-assets
           ditto -c -k --sequesterRsrc --keepParent \
             target/release/bundle/macos/Beck.app \
