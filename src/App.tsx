@@ -1007,6 +1007,9 @@ export default function App() {
     const unCatalog = await onCatalogUpdated(() => {
       if (mode() === 'root') {
         void runRootQuery(rootQuery(), true);
+      } else if (mode() === 'uninstall') {
+        const focusedId = uninstApps()[uninstIdx()]?.id ?? null;
+        void runUninstallSearch(uninstQuery(), focusedId);
       }
     });
 

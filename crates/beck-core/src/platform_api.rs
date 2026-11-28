@@ -12,7 +12,7 @@ pub struct HarvestedContext {
 }
 
 /// Discovered desktop application with optional bilingual localized name and cached icon path.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppInfo {
     pub id: String,
     pub name: String,

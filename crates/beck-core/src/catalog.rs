@@ -121,8 +121,21 @@ impl CatalogEntry {
         } else {
             app.path.to_string_lossy().to_string()
         };
+        let file_stem = app
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        let secondary_raw = if !file_stem.is_empty()
+            && !file_stem.eq_ignore_ascii_case(&display_title)
+            && !file_stem.eq_ignore_ascii_case(&app.name)
+        {
+            format!("{} {}", app.name, file_stem)
+        } else {
+            app.name.clone()
+        };
         let search_primary = SearchIndexText::build(&display_title, scheme);
-        let search_secondary = SearchIndexText::build(&app.name, scheme);
+        let search_secondary = SearchIndexText::build(&secondary_raw, scheme);
         Self {
             id: format!("app:{}", app.id),
             kind: CatalogKind::App,

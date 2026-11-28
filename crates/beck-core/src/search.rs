@@ -308,4 +308,26 @@ mod tests {
         assert!(elapsed.as_millis() < 20, "search took {:?}", elapsed);
         let _ = CatalogPayload::ReloadConfig;
     }
+
+    #[test]
+    fn app_matches_both_display_name_and_bundle_file_stem() {
+        let mut engine = SearchEngine::new();
+        engine.set_entries(vec![CatalogEntry::from_app(
+            AppInfo {
+                id: "com.microsoft.VSCode".into(),
+                name: "Code".into(),
+                localized_name: None,
+                bundle_id: Some("com.microsoft.VSCode".into()),
+                path: PathBuf::from("/Applications/Visual Studio Code.app"),
+                icon_path: None,
+            },
+            ShuangpinScheme::Xiaohe,
+        )]);
+
+        assert_eq!(engine.search("code", 8)[0].id, "app:com.microsoft.VSCode");
+        assert_eq!(
+            engine.search("visualstudio", 8)[0].id,
+            "app:com.microsoft.VSCode"
+        );
+    }
 }

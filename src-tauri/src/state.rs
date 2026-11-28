@@ -208,6 +208,8 @@ pub struct BeckDaemon {
     pub event_tap_state: RwLock<Option<Arc<EventTapState>>>,
     pub git_debouncer: RwLock<Option<GitSyncDebouncer>>,
     last_shown_at: Mutex<std::time::Instant>,
+    last_wake_app_check: Mutex<std::time::Instant>,
+    app_refresh_lock: Mutex<()>,
     dismissed_by_blur: std::sync::atomic::AtomicBool,
     initial_reveal_done: std::sync::atomic::AtomicBool,
     last_panel_height: std::sync::atomic::AtomicU64,
@@ -275,6 +277,10 @@ impl BeckDaemon {
             last_shown_at: Mutex::new(
                 std::time::Instant::now() - std::time::Duration::from_secs(10),
             ),
+            last_wake_app_check: Mutex::new(
+                std::time::Instant::now() - std::time::Duration::from_secs(10),
+            ),
+            app_refresh_lock: Mutex::new(()),
             dismissed_by_blur: std::sync::atomic::AtomicBool::new(false),
             initial_reveal_done: std::sync::atomic::AtomicBool::new(false),
             last_panel_height: std::sync::atomic::AtomicU64::new(
@@ -303,40 +309,17 @@ impl BeckDaemon {
             std::thread::Builder::new()
                 .name("beck-app-discovery".into())
                 .spawn(move || {
-                    let icon_dir = d.paths.icons_cache_dir();
-                    if let Ok(mut found) =
-                        beck_platform::apps::discover_applications_fast(&icon_dir)
-                    {
-                        *d.apps.write() = found.clone();
-                        d.rebuild_catalog();
-                        let _ = handle.emit("beck:catalog-updated", ());
-
-                        if beck_platform::apps::populate_app_icons(&mut found, &icon_dir) {
-                            *d.apps.write() = found;
-                            d.rebuild_catalog();
-                            let _ = handle.emit("beck:catalog-updated", ());
-                        }
-                    }
+                    d.refresh_applications(Some(&handle));
                 })
                 .ok();
         }
 
-        // 2. FSEvents watcher on /Applications to auto-refresh app index
+        // 2. Recursive FSEvents watcher with trailing-edge debounce on /Applications
         {
             let d = Arc::clone(self);
             let handle = app_handle.clone();
             if let Ok(watcher) = AppDirectoryWatcher::start(move || {
-                let icon_dir = d.paths.icons_cache_dir();
-                if let Ok(mut found) = beck_platform::apps::discover_applications_fast(&icon_dir) {
-                    *d.apps.write() = found.clone();
-                    d.rebuild_catalog();
-                    let _ = handle.emit("beck:catalog-updated", ());
-                    if beck_platform::apps::populate_app_icons(&mut found, &icon_dir) {
-                        *d.apps.write() = found;
-                        d.rebuild_catalog();
-                        let _ = handle.emit("beck:catalog-updated", ());
-                    }
-                }
+                d.refresh_applications(Some(&handle));
             }) {
                 *self._app_watcher.lock() = Some(watcher);
             }
@@ -536,8 +519,90 @@ impl BeckDaemon {
         }
         if let Some(handle) = self.app_handle.read().clone() {
             self.register_carbon_hotkey(&handle, &hotkey);
+            let d = Arc::clone(self);
+            std::thread::Builder::new()
+                .name("beck-app-reload".into())
+                .spawn(move || {
+                    d.refresh_applications(Some(&handle));
+                })
+                .ok();
         }
         Ok(())
+    }
+
+    /// Serialized application catalog + icon refresh.
+    /// On cold start (empty catalog), publishes apps immediately before hydrating icons.
+    /// On subsequent refreshes, populates any changed/new icons before atomically swapping
+    /// the catalog so replaced apps never flash a fallback icon.
+    pub fn refresh_applications(&self, app_handle: Option<&AppHandle>) {
+        let _guard = self.app_refresh_lock.lock();
+        let icon_dir = self.paths.icons_cache_dir();
+        let Ok(mut found) = beck_platform::apps::discover_applications_fast(&icon_dir) else {
+            return;
+        };
+
+        let was_empty = self.apps.read().is_empty();
+        if was_empty {
+            *self.apps.write() = found.clone();
+            self.rebuild_catalog();
+            if let Some(handle) = app_handle {
+                let _ = handle.emit("beck:catalog-updated", ());
+            }
+
+            let icons_changed = beck_platform::apps::populate_app_icons(&mut found, &icon_dir);
+            beck_platform::apps::prune_stale_app_icons(&found, &icon_dir);
+            if icons_changed {
+                *self.apps.write() = found;
+                self.rebuild_catalog();
+                if let Some(handle) = app_handle {
+                    let _ = handle.emit("beck:catalog-updated", ());
+                }
+            }
+            return;
+        }
+
+        let _ = beck_platform::apps::populate_app_icons(&mut found, &icon_dir);
+        beck_platform::apps::prune_stale_app_icons(&found, &icon_dir);
+
+        let changed = {
+            let mut apps = self.apps.write();
+            if *apps != found {
+                *apps = found;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.rebuild_catalog();
+            if let Some(handle) = app_handle {
+                let _ = handle.emit("beck:catalog-updated", ());
+            }
+        }
+    }
+
+    /// Non-blocking wake-time safety check: catches apps replaced via symlink targets,
+    /// newly created `~/Applications`, or missed FSEvents across sleep/wake without adding
+    /// latency to panel wake.
+    fn spawn_wake_app_freshness_check(self: &Arc<Self>, app_handle: AppHandle) {
+        {
+            let mut last = self.last_wake_app_check.lock();
+            if last.elapsed() < std::time::Duration::from_secs(2) {
+                return;
+            }
+            *last = std::time::Instant::now();
+        }
+        let d = Arc::clone(self);
+        self.rt.spawn_blocking(move || {
+            let snapshot = d.apps.read().clone();
+            if snapshot.is_empty() {
+                return;
+            }
+            let icon_dir = d.paths.icons_cache_dir();
+            if beck_platform::apps::are_apps_stale(&snapshot, &icon_dir) {
+                d.refresh_applications(Some(&app_handle));
+            }
+        });
     }
 
     fn collect_snippet_keywords(&self) -> Vec<String> {
@@ -767,6 +832,8 @@ impl BeckDaemon {
 
         // Background pull remote S3 incremental ops on panel wake (Section 4.4)
         self.spawn_background_s3_sync(Some(app_handle.clone()));
+        // Background freshness check for replaced/installed apps & icons
+        self.spawn_wake_app_freshness_check(app_handle.clone());
     }
 
     pub fn hide_panel(&self, app_handle: &AppHandle) {
