@@ -41,6 +41,7 @@ import { FooterBar } from './components/FooterBar';
 import { SettingsView } from './components/SettingsView';
 import { StatsView } from './components/StatsView';
 import { UninstallView } from './components/UninstallView';
+import { useAutoUpdate } from './state/useAutoUpdate';
 
 const HEADER_H = 52;
 const FOOTER_H = 30;
@@ -171,6 +172,24 @@ export default function App() {
     window.clearTimeout(feedbackTimer);
     feedbackTimer = window.setTimeout(() => setFeedback(null), 2200);
   };
+
+  const updater = useAutoUpdate({
+    getBlockingReason: () => {
+      if (canvasStreaming()) return 'AI response is still streaming';
+      if (uninstExecuting()) return 'Application uninstall in progress';
+      return null;
+    },
+    captureAppState: () => ({
+      panel_visible: true,
+      mode: mode(),
+      root_query: rootQuery(),
+      saved_root_query: savedRootQuery(),
+      split_source: splitSource(),
+      split_title: splitTitle(),
+      split_query: splitQuery(),
+    }),
+    onFeedback: showFeedback,
+  });
 
   const applyTheme = (pref: string) => {
     const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -1148,8 +1167,12 @@ export default function App() {
 
     // Bootstrap initial state
     triggerWakeAnim();
+    let shouldRevealPanel = true;
     try {
-      const boot = await api.getBootstrapState();
+      const [boot, handoff] = await Promise.all([
+        api.getBootstrapState(),
+        api.updaterTakeHandoff().catch(() => null),
+      ]);
       themePref = boot.theme;
       applyTheme(boot.theme);
       applyFonts(boot.interface_font, boot.text_font);
@@ -1164,14 +1187,55 @@ export default function App() {
       }));
       setFrontmostApp(boot.frontmost_app);
       setSelectionChars(boot.selection_chars);
-      await runRootQuery('');
+
+      if (handoff) {
+        const st = handoff.app_state ?? {};
+        if (st.panel_visible === false) {
+          shouldRevealPanel = false;
+        }
+        const restoredRoot = typeof st.root_query === 'string' ? st.root_query : '';
+        const restoredSavedRoot =
+          typeof st.saved_root_query === 'string' ? st.saved_root_query : restoredRoot;
+        setRootQuery(restoredRoot);
+        setSavedRootQuery(restoredSavedRoot);
+        await runRootQuery(restoredRoot);
+
+        const restoredMode = st.mode;
+        if (restoredMode === 'settings') {
+          await openSettingsView();
+        } else if (restoredMode === 'stats') {
+          await openStatsView(new Date().getFullYear());
+        } else if (restoredMode === 'uninstall') {
+          await openUninstallView(null);
+        } else if (
+          restoredMode === 'split' &&
+          typeof st.split_source === 'string' &&
+          st.split_source
+        ) {
+          const splitQ = typeof st.split_query === 'string' ? st.split_query : '';
+          setSplitSource(st.split_source);
+          setSplitTitle(
+            typeof st.split_title === 'string' && st.split_title
+              ? st.split_title
+              : 'Clipboard History',
+          );
+          setSplitQuery(splitQ);
+          setMode('split');
+          await runSplitQuery(st.split_source, splitQ);
+        }
+        showFeedback(`Updated to v${handoff.to_version}`);
+      } else {
+        await runRootQuery('');
+      }
       queueMicrotask(() => headerInputEl?.focus());
     } catch {
       // Allow preview rendering in standalone Vite mode
     } finally {
-      requestAnimationFrame(() => {
-        void api.revealInitialPanel().catch(() => {});
-      });
+      if (shouldRevealPanel) {
+        requestAnimationFrame(() => {
+          void api.revealInitialPanel().catch(() => {});
+        });
+      }
     }
 
     onCleanup(() => {
@@ -1561,6 +1625,7 @@ export default function App() {
           <SettingsView
             settings={settings()}
             syncStatus={syncStatus()}
+            updateStatus={updater.status()}
             onUpdate={(patch) => void handleSettingsUpdate(patch)}
             onUpdateSync={(patch) => void handleSyncConfigUpdate(patch)}
             onSaveS3Credentials={(ak, sk) => handleSaveS3Credentials(ak, sk)}
@@ -1573,6 +1638,8 @@ export default function App() {
                 .then(() => showFeedback('Copied config path'))
                 .catch((err) => showFeedback(String(err), true));
             }}
+            onCheckUpdates={() => void updater.checkNow()}
+            onTriggerUpdate={() => void updater.triggerUpdate()}
             onRecordingChange={setRecordingHotkey}
           />
         </Show>
@@ -1637,9 +1704,11 @@ export default function App() {
         secondaryDanger={footerInfo().danger}
         showRetry={mode() === 'canvas' && !canvasStreaming() && !canvasPromptId().startsWith('script:')}
         canShowActions={canShowActions()}
+        updateStatus={updater.status()}
         onPrimary={handleFooterPrimary}
         onSecondary={handleFooterSecondary}
         onRetry={() => void handleCanvasRetry(true)}
+        onTriggerUpdate={() => void updater.triggerUpdate()}
         onToggleActions={() => {
           if (popoverOpen()) {
             setPopoverOpen(false);

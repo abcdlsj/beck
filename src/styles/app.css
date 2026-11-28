@@ -1009,6 +1009,51 @@
   color: var(--danger);
 }
 
+/* Seamless auto-update pill (zero-noise when idle) */
+.update-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border: 0.5px solid var(--border-keycap);
+  border-radius: 999px;
+  background: var(--surface-slot);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.update-pill:hover:not(:disabled) {
+  background: var(--row-selected);
+  border-color: var(--text-tertiary);
+}
+
+.update-pill--compact {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 10.5px;
+}
+
+.update-pill--busy {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.update-pill--ready {
+  border-color: var(--text-secondary);
+}
+
+.update-pill--error {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
 /* Minimal flat keycap (Section 5.5) */
 .keycap {
   display: inline-flex;

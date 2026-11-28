@@ -16,6 +16,8 @@ import type {
   UninstallAppRow,
   UninstallPlan,
   UninstallResult,
+  UpdateHandoffPayload,
+  UpdateStatus,
   UsageStatsReport,
   WakePayload,
 } from '../types/ipc';
@@ -113,7 +115,18 @@ export const api = {
     invoke<UninstallPlan | null>('inspect_uninstall_plan', { appId }),
   executeUninstallApp: (appId: string, selectedPaths: string[]) =>
     invoke<UninstallResult>('execute_uninstall_app', { appId, selectedPaths }),
+  updaterGetStatus: () => invoke<UpdateStatus>('updater_get_status'),
+  updaterCheckNow: () => invoke<UpdateStatus>('updater_check_now'),
+  updaterDownloadUpdate: () => invoke<UpdateStatus>('updater_download_update'),
+  updaterCommitRestart: (appState: Record<string, unknown>) =>
+    invoke<void>('updater_commit_restart', { appState }),
+  updaterTakeHandoff: () => invoke<UpdateHandoffPayload | null>('updater_take_handoff'),
+  openExternalUrl: (url: string) => invoke<void>('open_external_url', { url }),
 };
+
+export function onUpdaterStatus(cb: (status: UpdateStatus) => void): Promise<UnlistenFn> {
+  return listen<UpdateStatus>('updater-status', (ev) => cb(ev.payload));
+}
 
 export function onWake(cb: (payload: WakePayload) => void): Promise<UnlistenFn> {
   return listen<WakePayload>('beck:wake', (ev) => cb(ev.payload));

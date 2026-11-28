@@ -228,6 +228,7 @@ pub struct BeckDaemon {
     pub platform: Arc<MacPlatform>,
     pub db: Arc<StateDb>,
     pub rt: tokio::runtime::Handle,
+    pub updater: Arc<crate::updater::UpdateManager>,
     pub workspace: RwLock<LoadedWorkspaceConfig>,
     pub rates: RwLock<ExchangeRates>,
     pub apps: RwLock<Vec<AppInfo>>,
@@ -300,11 +301,18 @@ impl BeckDaemon {
         }
 
         let rt = tauri::async_runtime::handle().inner().clone();
+        let updater = Arc::new(crate::updater::UpdateManager::new(
+            env!("CARGO_PKG_VERSION"),
+            paths.state_dir.clone(),
+            paths.cache_dir.clone(),
+            rt.clone(),
+        ));
         let daemon = Arc::new(Self {
             paths,
             platform,
             db,
             rt: rt.clone(),
+            updater,
             workspace: RwLock::new(loaded),
             rates: RwLock::new(rates),
             apps: RwLock::new(Vec::new()),
@@ -592,6 +600,20 @@ impl BeckDaemon {
             // 7. Primary macOS Carbon RegisterEventHotKey (works without Accessibility permission)
             self.register_carbon_hotkey(&app_handle, &hotkey);
         }
+
+        // 8. Seamless signed auto-update background checker (18s delay, 6h interval)
+        self.updater.start_background(app_handle);
+    }
+
+    /// Gracefully stops background watchers/streams and checkpoints SQLite WAL
+    /// before an auto-update swap exits the process.
+    pub fn prepare_for_restart(&self) {
+        self.runner.cancel_active();
+        let _ = self._config_watcher.lock().take();
+        let _ = self._app_watcher.lock().take();
+        let _ = self._clipboard_monitor.lock().take();
+        let _ = self._event_tap.lock().take();
+        let _ = self.db.checkpoint_wal();
     }
 
     pub fn register_carbon_hotkey(self: &Arc<Self>, app_handle: &AppHandle, hotkey_spec: &str) {

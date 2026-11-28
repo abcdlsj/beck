@@ -43,10 +43,13 @@ jobs:
           APPLE_SIGNING_IDENTITY: "-"
         run: pnpm tauri build --bundles app,dmg
 
-      - name: Package release artifacts & checksums
+      - name: Package release artifacts & signed update manifest
         id: pkg
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           TAG="${GITHUB_REF_NAME:-v0.3.3}"
+          VERSION="${TAG#v}"
           mkdir -p release-assets
           ditto -c -k --sequesterRsrc --keepParent \
             target/release/bundle/macos/Beck.app \
@@ -56,6 +59,16 @@ jobs:
               cp "$dmg" "release-assets/Beck-${TAG}-aarch64.dmg"
             fi
           done
+          python3 scripts/generate-update-manifest.py \
+            --app beck \
+            --repo "${{ github.repository }}" \
+            --tag "${TAG}" \
+            --version "${VERSION}" \
+            --bundle-id dev.beck.launcher \
+            --bundle-name Beck.app \
+            --min-os 13.0 \
+            --out-dir release-assets \
+            --asset "darwin-aarch64=release-assets/Beck-${TAG}-aarch64.app.zip"
           (cd release-assets && shasum -a 256 * > SHA256SUMS.txt)
           ls -lh release-assets
 

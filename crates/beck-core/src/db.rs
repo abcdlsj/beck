@@ -393,6 +393,13 @@ impl StateDb {
         &self.clock
     }
 
+    /// Flushes WAL frames into the main database file before clean shutdown or auto-update swap.
+    pub fn checkpoint_wal(&self) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
     pub fn record_usage(&self, item_id: &str) -> Result<FrecencyRecord> {
         let now_ms = current_unix_ms();
         let hlc = self.clock.tick().encode();

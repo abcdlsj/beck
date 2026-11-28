@@ -1,5 +1,6 @@
 import { Show } from 'solid-js';
-import type { ViewMode } from '../types/ipc';
+import type { UpdateStatus, ViewMode } from '../types/ipc';
+import { UpdatePill } from './UpdatePill';
 
 interface FooterBarProps {
   mode: ViewMode;
@@ -12,10 +13,12 @@ interface FooterBarProps {
   secondaryDanger: boolean;
   showRetry: boolean;
   canShowActions: boolean;
+  updateStatus?: UpdateStatus;
   onPrimary?: () => void;
   onSecondary?: () => void;
   onRetry?: () => void;
   onToggleActions?: () => void;
+  onTriggerUpdate?: () => void;
 }
 
 export function FooterBar(props: FooterBarProps) {
@@ -44,6 +47,16 @@ export function FooterBar(props: FooterBarProps) {
       </div>
 
       <div class="footer-right">
+        <Show when={props.updateStatus}>
+          {(upd) => (
+            <UpdatePill
+              status={upd()}
+              onActivate={() => props.onTriggerUpdate?.()}
+              compact
+            />
+          )}
+        </Show>
+
         <Show when={props.showRetry}>
           <button
             type="button"

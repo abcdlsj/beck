@@ -4,12 +4,15 @@ import type {
   SettingsSnapshot,
   SyncConfigPatch,
   SyncStatusSnapshot,
+  UpdateStatus,
 } from '../types/ipc';
 import { createScrollIndicator, isImeComposing } from '../lib/ui';
+import { UpdatePill } from './UpdatePill';
 
 interface SettingsViewProps {
   settings: SettingsSnapshot;
   syncStatus: SyncStatusSnapshot | null;
+  updateStatus?: UpdateStatus;
   onUpdate: (patch: SettingsPatch) => void;
   onUpdateSync: (patch: SyncConfigPatch) => void;
   onSaveS3Credentials: (accessKey: string, secretKey: string) => Promise<void>;
@@ -17,6 +20,8 @@ interface SettingsViewProps {
   onTriggerSync: () => void;
   onOpenConfigFile: () => void;
   onCopyConfigPath: () => void;
+  onCheckUpdates?: () => void;
+  onTriggerUpdate?: () => void;
   onRecordingChange: (recording: boolean) => void;
 }
 
@@ -542,6 +547,77 @@ export function SettingsView(props: SettingsViewProps) {
           </button>
         </div>
       </div>
+
+      <Show when={props.updateStatus}>
+        {(upd) => {
+          const isCheckingOrBusy = () => {
+            const st = upd().state;
+            return (
+              st === 'checking' ||
+              st === 'downloading' ||
+              st === 'verifying' ||
+              st === 'flushing' ||
+              st === 'installing'
+            );
+          };
+          const statusDesc = () => {
+            const s = upd();
+            switch (s.state) {
+              case 'checking':
+                return 'Checking for updates…';
+              case 'downloading':
+                return `Downloading v${s.latest ?? ''} (${Math.max(0, Math.min(99, s.progress || 0))}%)…`;
+              case 'verifying':
+                return `Verifying signature for v${s.latest ?? ''}…`;
+              case 'ready_to_restart':
+                return `v${s.latest ?? ''} verified and ready to restart`;
+              case 'flushing':
+              case 'installing':
+                return `Saving state & restarting into v${s.latest ?? ''}…`;
+              case 'error':
+                return s.error ? `Update failed: ${s.error}` : 'Update failed';
+              case 'available':
+                return s.can_apply
+                  ? `v${s.latest ?? ''} available — signed seamless update ready`
+                  : `v${s.latest ?? ''} available on GitHub Releases`;
+              default:
+                return s.current ? `Running Beck v${s.current} · Up to date` : 'Signed auto-updates enabled';
+            }
+          };
+          return (
+            <div class="settings-row">
+              <div class="settings-meta">
+                <div class="settings-label">
+                  Software Updates
+                  <Show when={upd().current}>
+                    <span class="sync-pill tabular">v{upd().current}</span>
+                  </Show>
+                </div>
+                <div
+                  class="settings-desc tabular"
+                  classList={{ 'settings-desc-error': upd().state === 'error' }}
+                >
+                  {statusDesc()}
+                </div>
+              </div>
+              <div class="settings-btn-pair">
+                <UpdatePill
+                  status={upd()}
+                  onActivate={() => props.onTriggerUpdate?.()}
+                />
+                <button
+                  type="button"
+                  class="settings-action-btn"
+                  disabled={isCheckingOrBusy()}
+                  onClick={() => props.onCheckUpdates?.()}
+                >
+                  {upd().state === 'checking' ? 'Checking…' : 'Check for Updates'}
+                </button>
+              </div>
+            </div>
+          );
+        }}
+      </Show>
 
       <Show when={props.syncStatus}>
         {(sync) => (

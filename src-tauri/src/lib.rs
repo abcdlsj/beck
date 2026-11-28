@@ -1,4 +1,5 @@
 mod state;
+mod updater;
 
 use beck_core::catalog::CatalogPayload;
 use beck_core::color::parse_color;
@@ -775,6 +776,66 @@ async fn execute_uninstall_app(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn updater_get_status(daemon: State<'_, Arc<BeckDaemon>>) -> updater::UpdateStatus {
+    daemon.updater.status()
+}
+
+#[tauri::command]
+async fn updater_check_now(
+    app: AppHandle,
+    daemon: State<'_, Arc<BeckDaemon>>,
+) -> Result<updater::UpdateStatus, String> {
+    Ok(daemon.updater.check_manual(&app).await)
+}
+
+#[tauri::command]
+fn updater_download_update(
+    app: AppHandle,
+    daemon: State<'_, Arc<BeckDaemon>>,
+) -> Result<updater::UpdateStatus, String> {
+    daemon.updater.start_download(app)
+}
+
+#[tauri::command]
+fn updater_take_handoff(daemon: State<'_, Arc<BeckDaemon>>) -> Option<updater::UpdateHandoffPayload> {
+    daemon.updater.take_startup_handoff()
+}
+
+#[tauri::command]
+async fn updater_commit_restart(
+    app: AppHandle,
+    daemon: State<'_, Arc<BeckDaemon>>,
+    app_state: serde_json::Value,
+) -> Result<(), String> {
+    let window_geom = updater::capture_window_geometry(&app);
+    let d = Arc::clone(&daemon);
+    let app_for_commit = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        d.prepare_for_restart();
+        d.updater
+            .commit_restart(&app_for_commit, app_state, window_geom)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn open_external_url(
+    app: AppHandle,
+    daemon: State<'_, Arc<BeckDaemon>>,
+    url: String,
+) -> Result<(), String> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("Refusing non-HTTP external URL".into());
+    }
+    daemon.hide_panel(&app);
+    daemon.platform.open_url(&url).map_err(|e| e.to_string())
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -880,6 +941,12 @@ pub fn run() {
             list_uninstallable_apps,
             inspect_uninstall_plan,
             execute_uninstall_app,
+            updater_get_status,
+            updater_check_now,
+            updater_download_update,
+            updater_commit_restart,
+            updater_take_handoff,
+            open_external_url,
         ])
         .on_window_event(move |window, event| {
             if let tauri::WindowEvent::Focused(false) = event {
