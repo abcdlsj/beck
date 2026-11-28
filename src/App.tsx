@@ -1067,6 +1067,10 @@ export default function App() {
       queueMicrotask(() => headerInputEl?.focus());
     } catch {
       // Allow preview rendering in standalone Vite mode
+    } finally {
+      requestAnimationFrame(() => {
+        void api.revealInitialPanel().catch(() => {});
+      });
     }
 
     onCleanup(() => {

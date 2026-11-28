@@ -582,6 +582,11 @@ fn panel_hide(app: AppHandle, daemon: State<'_, Arc<BeckDaemon>>) {
 }
 
 #[tauri::command]
+fn reveal_initial_panel(app: AppHandle, daemon: State<'_, Arc<BeckDaemon>>) {
+    daemon.reveal_initial_panel(&app);
+}
+
+#[tauri::command]
 fn panel_ready_flush(daemon: State<'_, Arc<BeckDaemon>>) -> String {
     daemon
         .event_tap_state
@@ -745,8 +750,14 @@ pub fn run() {
 
             daemon_setup.start_background_services(app.handle().clone());
 
-            // Show panel once on launch so user immediately sees beck ready (zero cold blank)
-            daemon_setup.show_panel(app.handle());
+            // Let the WebView finish its first hydrated frame before revealing on cold start
+            // to eliminate empty vibrancy flash, with a short fallback so launch stays snappy.
+            let daemon_fallback = Arc::clone(&daemon_setup);
+            let app_fallback = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                daemon_fallback.reveal_initial_panel(&app_fallback);
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -765,6 +776,7 @@ pub fn run() {
             cancel_active_stream,
             panel_resize,
             panel_hide,
+            reveal_initial_panel,
             panel_ready_flush,
             set_panel_theme,
             open_config_file,

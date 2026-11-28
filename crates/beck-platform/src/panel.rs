@@ -13,15 +13,18 @@ pub const PANEL_TOP_ANCHOR_RATIO: f64 = 0.22;
 mod mac {
     use super::*;
     use core::ffi::c_void;
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
+    use objc2::runtime::{AnyClass, AnyObject, Bool, MessageReceiver};
+    use objc2::{class, msg_send, sel};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationOptions, NSColor, NSEvent, NSRunningApplication,
-        NSScreen, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
+        NSScreen, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
         NSVisualEffectView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
     };
-    use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
+    use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString};
     use std::sync::atomic::{AtomicI32, Ordering};
+
+    #[link(name = "WebKit", kind = "framework")]
+    unsafe extern "C" {}
 
     /// Remembers the frontmost application PID right before beck activates so focus restores cleanly.
     static PREVIOUS_APP_PID: AtomicI32 = AtomicI32::new(0);
@@ -118,12 +121,132 @@ mod mac {
             } else {
                 content_view.addSubview(&effect_view);
             }
+
+            configure_native_webviews(&content_view);
         }
 
         unsafe {
             reposition_panel_top_22_percent(ns_window_ptr, PANEL_MAX_HEIGHT);
         }
         Ok(())
+    }
+
+    fn configure_native_webviews(root: &NSView) {
+        for subview in root.subviews().iter() {
+            let cls_name = subview.class().name().to_string_lossy();
+            if cls_name.contains("WebView") {
+                let view_obj: &AnyObject = &subview;
+                let _ = unlock_webview_120hz(view_obj);
+                disable_webview_overscroll(view_obj);
+            }
+            configure_native_webviews(&subview);
+        }
+    }
+
+    fn unlock_webview_120hz(web_view: &AnyObject) -> bool {
+        unsafe {
+            let has_config: bool = msg_send![web_view, respondsToSelector: sel!(configuration)];
+            if !has_config {
+                return false;
+            }
+            let config: *mut AnyObject = msg_send![web_view, configuration];
+            if config.is_null() {
+                return false;
+            }
+            let has_prefs: bool = msg_send![config, respondsToSelector: sel!(preferences)];
+            if !has_prefs {
+                return false;
+            }
+            let prefs: *mut AnyObject = msg_send![config, preferences];
+            if prefs.is_null() {
+                return false;
+            }
+            disable_60fps_cap_on_preferences(&*prefs)
+        }
+    }
+
+    /// Disables WebKit's default 60fps cap (`PreferPageRenderingUpdatesNear60FPSEnabled`)
+    /// so scrolling, filtering, and stream animations run at native 120Hz ProMotion.
+    pub(super) fn disable_60fps_cap_on_preferences(prefs: &AnyObject) -> bool {
+        let Some(prefs_cls) = AnyClass::get(c"WKPreferences") else {
+            return false;
+        };
+        let Some(array_cls) = AnyClass::get(c"NSArray") else {
+            return false;
+        };
+        let Some(string_cls) = AnyClass::get(c"NSString") else {
+            return false;
+        };
+
+        let target_key = "PreferPageRenderingUpdatesNear60FPSEnabled";
+        let variants = [
+            (sel!(_features), sel!(_setEnabled:forFeature:)),
+            (
+                sel!(_experimentalFeatures),
+                sel!(_setEnabled:forExperimentalFeature:),
+            ),
+        ];
+
+        for (list_sel, set_sel) in variants {
+            unsafe {
+                let class_responds: bool = msg_send![prefs_cls, respondsToSelector: list_sel];
+                let inst_responds: bool = msg_send![prefs, respondsToSelector: set_sel];
+                if !class_responds || !inst_responds {
+                    continue;
+                }
+                let features: *mut AnyObject = prefs_cls.send_message(list_sel, ());
+                if features.is_null() {
+                    continue;
+                }
+                let is_array: bool = msg_send![features, isKindOfClass: array_cls];
+                if !is_array {
+                    continue;
+                }
+                let count: usize = msg_send![features, count];
+                for idx in 0..count {
+                    let feature: *mut AnyObject = msg_send![features, objectAtIndex: idx];
+                    if feature.is_null() {
+                        continue;
+                    }
+                    let has_key: bool = msg_send![feature, respondsToSelector: sel!(key)];
+                    if !has_key {
+                        continue;
+                    }
+                    let key_obj: *mut AnyObject = msg_send![feature, key];
+                    if key_obj.is_null() {
+                        continue;
+                    }
+                    let is_str: bool = msg_send![key_obj, isKindOfClass: string_cls];
+                    if !is_str {
+                        continue;
+                    }
+                    let key_str: &NSString = &*(key_obj as *const NSString);
+                    if key_str.to_string() == target_key {
+                        let (): () = prefs.send_message(set_sel, (Bool::NO, feature));
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn disable_webview_overscroll(web_view: &AnyObject) {
+        let setters = [
+            sel!(setAllowsBackForwardNavigationGestures:),
+            sel!(setAllowsMagnification:),
+            sel!(_setRubberBandingEnabled:),
+            sel!(_setAlwaysBounceVertical:),
+            sel!(_setAlwaysBounceHorizontal:),
+        ];
+        for setter in setters {
+            unsafe {
+                let responds: bool = msg_send![web_view, respondsToSelector: setter];
+                if responds {
+                    let (): () = web_view.send_message(setter, (Bool::NO,));
+                }
+            }
+        }
     }
 
     /// Updates vibrancy material dynamically when theme toggles between Dark HUD & Crisp Light.
@@ -315,5 +438,52 @@ pub unsafe fn hide_panel_without_restoring(ns_window_ptr: *mut core::ffi::c_void
     #[cfg(not(target_os = "macos"))]
     {
         let _ = ns_window_ptr;
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::mac::disable_60fps_cap_on_preferences;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::{msg_send, sel};
+    use objc2_foundation::MainThreadMarker;
+
+    #[test]
+    fn wkpreferences_120hz_unlock_selectors_and_toggle() {
+        let prefs_cls =
+            AnyClass::get(c"WKPreferences").expect("WKPreferences class should be linked on macOS");
+        let has_features: bool =
+            unsafe { msg_send![prefs_cls, respondsToSelector: sel!(_features)] };
+        let has_experimental: bool =
+            unsafe { msg_send![prefs_cls, respondsToSelector: sel!(_experimentalFeatures)] };
+        assert!(
+            has_features || has_experimental,
+            "WKPreferences should expose _features or _experimentalFeatures"
+        );
+        let has_set_feature: bool = unsafe {
+            msg_send![
+                prefs_cls,
+                instancesRespondToSelector: sel!(_setEnabled:forFeature:)
+            ]
+        };
+        let has_set_experimental: bool = unsafe {
+            msg_send![
+                prefs_cls,
+                instancesRespondToSelector: sel!(_setEnabled:forExperimentalFeature:)
+            ]
+        };
+        assert!(
+            has_set_feature || has_set_experimental,
+            "WKPreferences instances should expose _setEnabled:forFeature:"
+        );
+
+        if MainThreadMarker::new().is_some() {
+            unsafe {
+                let raw: *mut AnyObject = msg_send![prefs_cls, alloc];
+                let prefs: *mut AnyObject = msg_send![raw, init];
+                assert!(!prefs.is_null());
+                assert!(disable_60fps_cap_on_preferences(&*prefs));
+            }
+        }
     }
 }

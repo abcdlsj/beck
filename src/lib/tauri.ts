@@ -88,6 +88,7 @@ export const api = {
   cancelActiveStream: () => invoke<boolean>('cancel_active_stream'),
   panelResize: (height: number) => invoke<void>('panel_resize', { height }),
   panelHide: () => invoke<void>('panel_hide'),
+  revealInitialPanel: () => invoke<void>('reveal_initial_panel'),
   panelReadyFlush: () => invoke<string>('panel_ready_flush'),
   setPanelTheme: (dark: boolean) => invoke<void>('set_panel_theme', { dark }),
   openConfigFile: () => invoke<void>('open_config_file'),

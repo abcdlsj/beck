@@ -209,6 +209,7 @@ pub struct BeckDaemon {
     pub git_debouncer: RwLock<Option<GitSyncDebouncer>>,
     last_shown_at: Mutex<std::time::Instant>,
     dismissed_by_blur: std::sync::atomic::AtomicBool,
+    initial_reveal_done: std::sync::atomic::AtomicBool,
     last_panel_height: std::sync::atomic::AtomicU64,
     app_handle: RwLock<Option<AppHandle>>,
     _config_watcher: Mutex<Option<ConfigWatcher>>,
@@ -275,6 +276,7 @@ impl BeckDaemon {
                 std::time::Instant::now() - std::time::Duration::from_secs(10),
             ),
             dismissed_by_blur: std::sync::atomic::AtomicBool::new(false),
+            initial_reveal_done: std::sync::atomic::AtomicBool::new(false),
             last_panel_height: std::sync::atomic::AtomicU64::new(
                 beck_platform::panel::PANEL_MAX_HEIGHT.to_bits(),
             ),
@@ -659,7 +661,17 @@ impl BeckDaemon {
         }
     }
 
+    pub fn reveal_initial_panel(self: &Arc<Self>, app_handle: &AppHandle) -> bool {
+        if !try_claim_initial_reveal(&self.initial_reveal_done) {
+            return false;
+        }
+        self.show_panel(app_handle);
+        true
+    }
+
     pub fn show_panel(self: &Arc<Self>, app_handle: &AppHandle) {
+        self.initial_reveal_done
+            .store(true, std::sync::atomic::Ordering::Release);
         // Remember previously focused app & harvest context BEFORE activating beck
         beck_platform::panel::remember_previous_frontmost_app();
         let ctx = self.platform.harvest_context();
@@ -2017,6 +2029,23 @@ fn resolve_provider_api_key(
         return Some(val.trim().to_string());
     }
     None
+}
+
+fn try_claim_initial_reveal(flag: &std::sync::atomic::AtomicBool) -> bool {
+    !flag.swap(true, std::sync::atomic::Ordering::AcqRel)
+}
+
+#[cfg(test)]
+mod initial_reveal_tests {
+    use super::try_claim_initial_reveal;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn initial_reveal_claims_at_most_once() {
+        let flag = AtomicBool::new(false);
+        assert!(try_claim_initial_reveal(&flag));
+        assert!(!try_claim_initial_reveal(&flag));
+    }
 }
 
 fn hostname_node_id() -> String {
