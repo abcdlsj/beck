@@ -9,12 +9,14 @@ pub mod panel;
 pub mod permissions;
 pub mod process;
 pub mod selection;
+pub mod system;
 pub mod uninstall;
 pub mod window_mgr;
 
 use anyhow::Result;
 use beck_core::platform_api::{
-    AppInfo, HarvestedContext, PlatformApi, PortProcessInfo, WindowTileAction,
+    AppInfo, HarvestedContext, PlatformApi, PortProcessInfo, SystemAction, SystemActionOutcome,
+    WindowTileAction,
 };
 use std::path::Path;
 use std::process::Command;
@@ -78,6 +80,10 @@ impl PlatformApi for MacPlatform {
 
     fn tile_frontmost_window(&self, action: WindowTileAction) -> Result<()> {
         window_mgr::tile_frontmost_window(action)
+    }
+
+    fn execute_system_action(&self, action: SystemAction) -> Result<SystemActionOutcome> {
+        system::execute_system_action(action)
     }
 
     fn scan_listening_ports(&self, filter_port: Option<u16>) -> Result<Vec<PortProcessInfo>> {

@@ -28,7 +28,91 @@ export function AppIconImg(props: {
 }
 
 /** 15px crisp monochrome geometric icons aligned to 0.5px Retina grid (Section 5.5). */
-export function KindIcon(props: { kind: CatalogKind | 'web' }) {
+export function KindIcon(props: { kind: CatalogKind | 'web'; itemId?: string }) {
+  if (props.kind === 'system') {
+    switch (props.itemId) {
+      case 'sys:empty-trash':
+      case 'sys:open-trash':
+        return (
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.2">
+            <path d="M2.5 4h10" stroke-linecap="round" />
+            <path d="M5.5 4V2.75a.75.75 0 0 1 .75-.75h2.5a.75.75 0 0 1 .75.75V4" />
+            <path d="M3.75 4l.65 8.1a1.1 1.1 0 0 0 1.1 1h4a1.1 1.1 0 0 0 1.1-1L11.25 4" stroke-linejoin="round" />
+            <line x1="6.25" y1="6.5" x2="6.25" y2="10.5" stroke-linecap="round" />
+            <line x1="8.75" y1="6.5" x2="8.75" y2="10.5" stroke-linecap="round" />
+          </svg>
+        );
+      case 'sys:lock-screen':
+        return (
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.2">
+            <rect x="3" y="6.5" width="9" height="6.25" rx="1.5" />
+            <path d="M5 6.5V4.75a2.5 2.5 0 0 1 5 0V6.5" />
+            <circle cx="7.5" cy="9.6" r="0.9" fill="currentColor" stroke="none" />
+          </svg>
+        );
+      case 'sys:sleep':
+      case 'sys:sleep-displays':
+      case 'sys:screen-saver':
+        return (
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.2">
+            <path d="M11.75 9.25A4.75 4.75 0 0 1 5.75 3.25a4.75 4.75 0 1 0 6 6Z" stroke-linejoin="round" />
+          </svg>
+        );
+      case 'sys:restart':
+      case 'sys:relaunch-finder':
+        return (
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.2">
+            <path d="M11.75 7.5a4.25 4.25 0 1 1-1.15-2.9" stroke-linecap="round" />
+            <path d="M11.75 2.5v2.5h-2.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        );
+      case 'sys:shut-down':
+        return (
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.2">
+            <line x1="7.5" y1="2.25" x2="7.5" y2="7.25" stroke-linecap="round" />
+            <path d="M4.6 4.1a4.5 4.5 0 1 0 5.8 0" stroke-linecap="round" />
+          </svg>
+        );
+      case 'sys:log-out':
+        return (
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.2">
+            <path d="M6.25 2.5H3.75A1.25 1.25 0 0 0 2.5 3.75v7.5a1.25 1.25 0 0 0 1.25 1.25h2.5" stroke-linecap="round" />
+            <path d="M9.75 5 12.5 7.5 9.75 10" stroke-linecap="round" stroke-linejoin="round" />
+            <line x1="6" y1="7.5" x2="12.25" y2="7.5" stroke-linecap="round" />
+          </svg>
+        );
+      case 'sys:toggle-appearance':
+        return (
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.2">
+            <circle cx="7.5" cy="7.5" r="5" />
+            <path d="M7.5 2.5a5 5 0 0 1 0 10V2.5Z" fill="currentColor" stroke="none" />
+          </svg>
+        );
+      case 'sys:toggle-mute':
+        return (
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.2">
+            <path d="M2.25 5.75h2.25L7.75 3v9L4.5 9.25H2.25v-3.5Z" stroke-linejoin="round" />
+            <path d="M10 5.75l3 3.5M13 5.75l-3 3.5" stroke-linecap="round" />
+          </svg>
+        );
+      case 'sys:eject-all-disks':
+        return (
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.2">
+            <path d="M7.5 3.25 3.25 8.5h8.5L7.5 3.25Z" stroke-linejoin="round" />
+            <line x1="3.25" y1="11.25" x2="11.75" y2="11.25" stroke-linecap="round" />
+          </svg>
+        );
+      default:
+        return (
+          <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.2">
+            <line x1="2.25" y1="4.75" x2="12.75" y2="4.75" stroke-linecap="round" />
+            <circle cx="5.5" cy="4.75" r="1.5" fill="currentColor" stroke="none" />
+            <line x1="2.25" y1="10.25" x2="12.75" y2="10.25" stroke-linecap="round" />
+            <circle cx="9.75" cy="10.25" r="1.5" fill="currentColor" stroke="none" />
+          </svg>
+        );
+    }
+  }
   switch (props.kind) {
     case 'window':
       return (

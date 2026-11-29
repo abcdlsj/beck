@@ -12,6 +12,7 @@ interface RootListProps {
   isPortMode: boolean;
   query: string;
   selectedIndex: number;
+  armedConfirmId?: string | null;
   cmdHeld: boolean;
   dimmed?: boolean;
   onSelect: (idx: number) => void;
@@ -83,11 +84,15 @@ export function RootList(props: RootListProps) {
           const item = () => localizeProjectedItem(rawItem);
           const rowIndex = () => (hasCalc() ? i() + 1 : i());
           const iconSrc = () => assetUrl(item().icon_path);
+          const isArmed = () => props.armedConfirmId === item().id;
           return (
             <div
               data-row-idx={rowIndex()}
               class="list-row"
-              classList={{ selected: props.selectedIndex === rowIndex() }}
+              classList={{
+                selected: props.selectedIndex === rowIndex(),
+                'confirm-armed': isArmed(),
+              }}
               onMouseMove={(e) => {
                 if (pointerGuard.moved(e)) props.onSelect(rowIndex());
               }}
@@ -99,7 +104,7 @@ export function RootList(props: RootListProps) {
                   fallback={
                     <Show
                       when={item().color_hex}
-                      fallback={<KindIcon kind={item().kind} />}
+                      fallback={<KindIcon kind={item().kind} itemId={item().id} />}
                     >
                       {(hex) => (
                         <span
@@ -121,22 +126,29 @@ export function RootList(props: RootListProps) {
 
               <div class="row-meta-right">
                 <Show
-                  when={props.cmdHeld && rowIndex() < 8}
+                  when={isArmed()}
                   fallback={
-                    <>
-                      <Show when={item().arg_slots.length > 0}>
-                        <span class="row-slot-badge tabular" title={t().root.paramsTitle(item().arg_slots)}>
-                          ⇥ {item().arg_slots.length}
-                        </span>
-                      </Show>
-                      <Show when={item().pinned_alias}>
-                        {(alias) => <span class="row-alias-badge">{alias()}</span>}
-                      </Show>
-                      <span class="row-type-badge tabular">{item().badge}</span>
-                    </>
+                    <Show
+                      when={props.cmdHeld && rowIndex() < 8}
+                      fallback={
+                        <>
+                          <Show when={item().arg_slots.length > 0}>
+                            <span class="row-slot-badge tabular" title={t().root.paramsTitle(item().arg_slots)}>
+                              ⇥ {item().arg_slots.length}
+                            </span>
+                          </Show>
+                          <Show when={item().pinned_alias}>
+                            {(alias) => <span class="row-alias-badge">{alias()}</span>}
+                          </Show>
+                          <span class="row-type-badge tabular">{item().badge}</span>
+                        </>
+                      }
+                    >
+                      <span class="row-cmd-index tabular">⌘{rowIndex() + 1}</span>
+                    </Show>
                   }
                 >
-                  <span class="row-cmd-index tabular">⌘{rowIndex() + 1}</span>
+                  <span class="row-confirm-badge tabular">{t().root.confirmBadge}</span>
                 </Show>
               </div>
             </div>

@@ -1451,6 +1451,7 @@ impl BeckDaemon {
                     color_hex: None,
                     arg_slots: Vec::new(),
                     danger_secondary: true,
+                    requires_confirmation: false,
                 })
                 .collect();
 
@@ -1561,6 +1562,7 @@ impl BeckDaemon {
         let (event_type, category) = match &entry.payload {
             CatalogPayload::App(_) => ("launch_app", "app"),
             CatalogPayload::Window(_) => ("window_tile", "window"),
+            CatalogPayload::System(_) => ("system_action", "system"),
             CatalogPayload::Port(_) => ("port_kill", "port"),
             CatalogPayload::Snippet(_) => ("snippet_expand", "snippet"),
             CatalogPayload::Quicklink(_) => ("quicklink", "quicklink"),
@@ -1608,6 +1610,21 @@ impl BeckDaemon {
                 Ok(ExecuteResponse::Done {
                     hide_panel: true,
                     feedback: None,
+                })
+            }
+            CatalogPayload::System(action) => {
+                let hid_before = action.hide_before_execute();
+                if hid_before {
+                    self.hide_panel(app_handle);
+                    std::thread::sleep(std::time::Duration::from_millis(35));
+                }
+                let outcome = self.platform.execute_system_action(action)?;
+                if outcome.hide_panel && !hid_before {
+                    self.hide_panel(app_handle);
+                }
+                Ok(ExecuteResponse::Done {
+                    hide_panel: outcome.hide_panel,
+                    feedback: Some(outcome.feedback),
                 })
             }
             CatalogPayload::Port(p) => {

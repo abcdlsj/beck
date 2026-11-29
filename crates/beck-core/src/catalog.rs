@@ -1,6 +1,6 @@
 use crate::config::{PromptDef, QuicklinkDef, ScriptDef, SnippetDef};
 use crate::pinyin::{SearchIndexText, ShuangpinScheme};
-use crate::platform_api::{AppInfo, PortProcessInfo, WindowTileAction};
+use crate::platform_api::{AppInfo, PortProcessInfo, SystemAction, WindowTileAction};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub enum CatalogKind {
     App,
     Window,
+    System,
     Port,
     Clipboard,
     Snippet,
@@ -22,6 +23,7 @@ impl CatalogKind {
         match self {
             Self::App => "App",
             Self::Window => "Window",
+            Self::System => "System",
             Self::Port => "Port",
             Self::Clipboard => "Clipboard",
             Self::Snippet => "Snippet",
@@ -62,6 +64,7 @@ pub struct CatalogEntry {
 pub enum CatalogPayload {
     App(AppInfo),
     Window(WindowTileAction),
+    System(SystemAction),
     Port(PortProcessInfo),
     Snippet(SnippetDef),
     Quicklink(QuicklinkDef),
@@ -92,10 +95,16 @@ pub struct ProjectedItem {
     pub color_hex: Option<String>,
     pub arg_slots: Vec<String>,
     pub danger_secondary: bool,
+    #[serde(default)]
+    pub requires_confirmation: bool,
 }
 
 impl CatalogEntry {
     pub fn project(&self, pinned_alias: Option<String>) -> ProjectedItem {
+        let requires_confirmation = matches!(
+            self.payload,
+            CatalogPayload::System(action) if action.requires_confirmation()
+        );
         ProjectedItem {
             id: self.id.clone(),
             kind: self.kind,
@@ -107,6 +116,7 @@ impl CatalogEntry {
             color_hex: self.color_hex.clone(),
             arg_slots: self.arg_slots.clone(),
             danger_secondary: self.kind == CatalogKind::Port,
+            requires_confirmation,
         }
     }
 
@@ -257,6 +267,18 @@ impl CatalogEntry {
             ));
         }
 
+        for (action, id, title, subtitle) in SystemAction::all() {
+            items.push(Self::make_builtin(
+                id,
+                CatalogKind::System,
+                title,
+                subtitle,
+                None,
+                CatalogPayload::System(*action),
+                scheme,
+            ));
+        }
+
         items
     }
 
@@ -288,6 +310,22 @@ impl CatalogEntry {
             "win:max" => "最大化 全屏填充",
             "win:next-display" => "移至下一显示器 下一个屏幕",
             "win:prev-display" => "移至上一显示器 上一个屏幕",
+            "sys:empty-trash" => "bin clear trash 清空废纸篓 清空垃圾桶 废纸篓 垃圾桶",
+            "sys:open-trash" => "bin finder trash 打开废纸篓 查看废纸篓 垃圾桶",
+            "sys:toggle-hidden-files" => "dotfiles show hide finder 显示隐藏文件 切换隐藏文件 隐藏文件 访达",
+            "sys:eject-all-disks" => "unmount drives usb volume 推出全部磁盘 推出磁盘 卸载硬盘 外置磁盘",
+            "sys:relaunch-finder" => "restart finder 重启访达 重新启动访达",
+            "sys:lock-screen" => "lock mac security 锁定屏幕 锁屏 锁机",
+            "sys:sleep" => "suspend mac 睡眠 休眠 待机",
+            "sys:sleep-displays" => "turn off screen monitor display 睡眠显示器 关闭显示器 熄屏 息屏",
+            "sys:screen-saver" => "screensaver 启动屏幕保护 屏保 屏幕保护程序",
+            "sys:restart" => "reboot mac 重新启动 重启电脑 重启",
+            "sys:shut-down" => "shutdown power off turn off mac 关机 关闭电脑",
+            "sys:log-out" => "logout sign out user 退出登录 注销",
+            "sys:toggle-appearance" => "dark mode light mode theme appearance 切换系统深浅色 深色模式 浅色模式 暗黑模式 外观",
+            "sys:toggle-mute" => "sound audio volume silence unmute 静音 取消静音 音量 声音",
+            "sys:toggle-desktop-icons" => "show hide desktop files 切换桌面图标 隐藏桌面图标 显示桌面图标 桌面",
+            "sys:toggle-dock-autohide" => "dock hide show 切换程序坞自动隐藏 程序坞 自动隐藏",
             _ => "",
         };
         let secondary_raw = if zh_keywords.is_empty() {

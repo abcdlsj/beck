@@ -6,9 +6,11 @@ import { UpdatePill } from './UpdatePill';
 interface FooterBarProps {
   mode: ViewMode;
   contextSummary: string;
+  summaryDanger?: boolean;
   feedback: { message: string; isError: boolean; seq: number } | null;
   primaryLabel: string | null;
   primaryKeycap?: string;
+  primaryDanger?: boolean;
   secondaryLabel: string | null;
   secondaryKeycap?: string;
   secondaryDanger: boolean;
@@ -29,7 +31,7 @@ export function FooterBar(props: FooterBarProps) {
         class="footer-left tabular"
         classList={{
           feedback: !!props.feedback && !props.feedback.isError,
-          error: !!props.feedback && props.feedback.isError,
+          error: (!!props.feedback && props.feedback.isError) || (!props.feedback && !!props.summaryDanger),
         }}
       >
         <Show when={props.feedback}>
@@ -43,7 +45,12 @@ export function FooterBar(props: FooterBarProps) {
           )}
         </Show>
         <Show when={!props.feedback}>
-          <span>{props.contextSummary}</span>
+          <span class="footer-feedback-text">
+            <Show when={props.summaryDanger}>
+              <span class="status-dot danger" />
+            </Show>
+            <span>{props.contextSummary}</span>
+          </span>
         </Show>
       </div>
 
@@ -76,6 +83,7 @@ export function FooterBar(props: FooterBarProps) {
             <button
               type="button"
               class="footer-hint footer-hint-btn"
+              classList={{ danger: !!props.primaryDanger }}
               tabIndex={-1}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => props.onPrimary?.()}

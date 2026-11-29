@@ -95,6 +95,8 @@ const EN = {
     itemsCount: (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`,
     portsCount: (n: number) => `${n} listening ${n === 1 ? 'port' : 'ports'}`,
     charsSelected: (app: string, n: number) => `${app} · ${n} chars selected`,
+    confirmBadge: 'Confirm ↵',
+    confirmPrompt: (title: string) => `Press ↵ again to confirm "${title}" · ⎋ cancel`,
     footer: {
       copyResult: 'Copy Result',
       inject: 'Inject',
@@ -107,6 +109,7 @@ const EN = {
       openUrl: 'Open URL',
       copyUrl: 'Copy URL',
       run: 'Run',
+      confirmRun: 'Confirm',
       send: 'Send',
       replaceSelection: 'Replace Selection',
       settingsHint: '⌘, or ⎋ to return',
@@ -396,6 +399,7 @@ const EN = {
       prompt: 'AI Prompts',
       script: 'Scripts',
       window: 'Windows',
+      system: 'System',
       port: 'Ports',
       builtin: 'Commands',
       launcher: 'Launcher',
@@ -447,6 +451,9 @@ const EN = {
     accessibilityEnableHint: 'Enable Beck in System Settings → Accessibility',
     onboardingReady: 'All set — press your hotkey anytime',
     streamCancelled: 'Stream cancelled',
+    actionCancelled: 'Action cancelled',
+    emptyingTrash: 'Emptying Trash…',
+    ejectingDisks: 'Ejecting disks…',
     trashCancelled: 'Trash confirmation cancelled',
     updatedTo: (v: string) => `Updated to v${v}`,
     exportedStats: (file: string) => `Exported JSON & copied path: ${file}`,
@@ -505,6 +512,8 @@ const ZH: typeof EN = {
     itemsCount: (n: number) => `共 ${n} 项`,
     portsCount: (n: number) => `${n} 个监听端口`,
     charsSelected: (app: string, n: number) => `${app} · 已选中 ${n} 字符`,
+    confirmBadge: '确认 ↵',
+    confirmPrompt: (title: string) => `再按 ↵ 确认「${title}」· ⎋ 取消`,
     footer: {
       copyResult: '复制结果',
       inject: '粘贴到光标',
@@ -517,6 +526,7 @@ const ZH: typeof EN = {
       openUrl: '打开链接',
       copyUrl: '复制链接',
       run: '执行',
+      confirmRun: '确认执行',
       send: '发送',
       replaceSelection: '替换选中内容',
       settingsHint: '按 ⌘, 或 ⎋ 返回',
@@ -802,6 +812,7 @@ const ZH: typeof EN = {
       prompt: 'AI 指令',
       script: '脚本',
       window: '窗口分屏',
+      system: '系统指令',
       port: '端口进程',
       builtin: '内置命令',
       launcher: '唤起面板',
@@ -852,6 +863,9 @@ const ZH: typeof EN = {
     accessibilityEnableHint: '请在「系统设置 → 辅助功能」中勾选 Beck',
     onboardingReady: '配置完成，随时按下快捷键唤起 Beck',
     streamCancelled: '已停止生成',
+    actionCancelled: '已取消操作',
+    emptyingTrash: '正在清空废纸篓…',
+    ejectingDisks: '正在推出磁盘…',
     trashCancelled: '已取消移至废纸篓',
     updatedTo: (v: string) => `已更新至 v${v}`,
     exportedStats: (file: string) => `已导出统计 JSON 并复制路径：${file}`,
@@ -930,11 +944,76 @@ const ZH: typeof EN = {
       title: '移至上一显示器',
       subtitle: '将前台窗口移动到上一个屏幕',
     },
+    'sys:empty-trash': {
+      title: '清空废纸篓',
+      subtitle: '永久删除废纸篓中的全部项目',
+    },
+    'sys:open-trash': {
+      title: '打开废纸篓',
+      subtitle: '在访达中打开废纸篓文件夹',
+    },
+    'sys:toggle-hidden-files': {
+      title: '显示 / 隐藏文件',
+      subtitle: '切换访达中以点开头的隐藏文件显示状态',
+    },
+    'sys:eject-all-disks': {
+      title: '推出全部磁盘',
+      subtitle: '安全推出所有已挂载的外置磁盘与映像',
+    },
+    'sys:relaunch-finder': {
+      title: '重启访达',
+      subtitle: '重新启动 macOS 访达（Finder）',
+    },
+    'sys:lock-screen': {
+      title: '锁定屏幕',
+      subtitle: '立即锁定当前 macOS 会话',
+    },
+    'sys:sleep': {
+      title: '睡眠',
+      subtitle: '让这台 Mac 立即进入睡眠状态',
+    },
+    'sys:sleep-displays': {
+      title: '关闭显示器',
+      subtitle: '立即熄屏并保持系统后台运行',
+    },
+    'sys:screen-saver': {
+      title: '启动屏幕保护程序',
+      subtitle: '立即激活 macOS 屏幕保护',
+    },
+    'sys:restart': {
+      title: '重新启动',
+      subtitle: '重新启动这台 Mac',
+    },
+    'sys:shut-down': {
+      title: '关机',
+      subtitle: '关闭这台 Mac 电源',
+    },
+    'sys:log-out': {
+      title: '退出登录',
+      subtitle: '注销当前 macOS 用户会话',
+    },
+    'sys:toggle-appearance': {
+      title: '切换系统深浅色',
+      subtitle: '在 macOS 深色与浅色外观之间切换',
+    },
+    'sys:toggle-mute': {
+      title: '静音 / 取消静音',
+      subtitle: '切换系统音频输出静音状态',
+    },
+    'sys:toggle-desktop-icons': {
+      title: '切换桌面图标显隐',
+      subtitle: '隐藏或恢复显示桌面上的文件与图标',
+    },
+    'sys:toggle-dock-autohide': {
+      title: '切换程序坞自动隐藏',
+      subtitle: '开启或关闭 macOS 程序坞（Dock）自动隐藏',
+    },
   },
 
   badges: {
     App: '应用',
     Window: '窗口',
+    System: '系统',
     Port: '端口',
     Clipboard: '剪贴板',
     Snippet: '片段',

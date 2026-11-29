@@ -1,6 +1,7 @@
 export type CatalogKind =
   | 'app'
   | 'window'
+  | 'system'
   | 'port'
   | 'clipboard'
   | 'snippet'
@@ -52,6 +53,7 @@ export interface ProjectedItem {
   color_hex: string | null;
   arg_slots: string[];
   danger_secondary: boolean;
+  requires_confirmation?: boolean;
 }
 
 export interface FallbackRow {

@@ -50,7 +50,7 @@ fn query_root(daemon: State<'_, Arc<BeckDaemon>>, query: String) -> RootQueryRes
 }
 
 #[tauri::command]
-fn execute_root_item(
+async fn execute_root_item(
     app: AppHandle,
     daemon: State<'_, Arc<BeckDaemon>>,
     item_id: String,
@@ -58,9 +58,13 @@ fn execute_root_item(
     manual_args: Option<HashMap<String, String>>,
     raw_query: Option<String>,
 ) -> Result<ExecuteResponse, String> {
-    daemon
-        .execute_root_item(&app, &item_id, secondary, manual_args, raw_query)
-        .map_err(|e| e.to_string())
+    let daemon = Arc::clone(&daemon);
+    tokio::task::spawn_blocking(move || {
+        daemon.execute_root_item(&app, &item_id, secondary, manual_args, raw_query)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

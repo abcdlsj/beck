@@ -8,5 +8,7 @@
   <string>Beck uses Accessibility to read selected text, inject snippets, and manage application windows.</string>
   <key>NSInputMonitoringUsageDescription</key>
   <string>Beck uses Input Monitoring for the global hotkey ring pre-buffer and silent snippet expansion.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Beck uses macOS Automation to run built-in system commands such as emptying the Trash, toggling Dark Mode, ejecting disks, and power actions.</string>
 </dict>
 </plist>

@@ -15,7 +15,7 @@ import {
   onWake,
 } from './lib/tauri';
 import { isImeComposing } from './lib/ui';
-import { setLanguagePref, t } from './lib/i18n';
+import { localizeProjectedItem, setLanguagePref, t } from './lib/i18n';
 import type {
   CalcResult,
   ExecuteResponse,
@@ -75,6 +75,7 @@ export default function App() {
   const [fallbackRows, setFallbackRows] = createSignal<FallbackRow[]>([]);
   const [isPortMode, setIsPortMode] = createSignal(false);
   const [rootIdx, setRootIdx] = createSignal(0);
+  const [armedConfirmId, setArmedConfirmId] = createSignal<string | null>(null);
 
   // Split inspector state (Mode 2)
   const [splitSource, setSplitSource] = createSignal('clipboard');
@@ -358,6 +359,7 @@ export default function App() {
 
   const hideWithFade = () => {
     clearCmdHold();
+    setArmedConfirmId(null);
     setAnimState('hiding');
     window.setTimeout(() => {
       void api.panelHide();
@@ -442,6 +444,15 @@ export default function App() {
     return rootItems()[curCalc ? idx - 1 : idx] ?? null;
   });
 
+  // Automatically disarm two-step root confirmation if focus moves or mode changes
+  createEffect(() => {
+    const armed = armedConfirmId();
+    if (!armed) return;
+    if (mode() !== 'root' || selectedRootItem()?.id !== armed) {
+      setArmedConfirmId(null);
+    }
+  });
+
   const currentSelectedAlias = createMemo(() => {
     if (mode() === 'root') {
       return selectedRootItem()?.pinned_alias ?? null;
@@ -477,6 +488,23 @@ export default function App() {
     if (items.length > 0) {
       const item = items[curCalc ? idx - 1 : idx];
       if (!item) return;
+      if (item.requires_confirmation) {
+        if (armedConfirmId() !== item.id) {
+          setRootIdx(idx);
+          setArmedConfirmId(item.id);
+          window.clearTimeout(feedbackTimer);
+          setFeedback(null);
+          return;
+        }
+        setArmedConfirmId(null);
+      } else {
+        setArmedConfirmId(null);
+      }
+      if (item.id === 'sys:empty-trash') {
+        showFeedback(t().feedback.emptyingTrash);
+      } else if (item.id === 'sys:eject-all-disks') {
+        showFeedback(t().feedback.ejectingDisks);
+      }
       try {
         const res = await api.executeRootItem(item.id, secondary, undefined, rootQuery());
         handleExecuteResponse(res);
@@ -539,6 +567,7 @@ export default function App() {
 
   const openActionPopover = async () => {
     if (!canShowActions()) return;
+    setArmedConfirmId(null);
     const source = mode() === 'split' ? splitSource() : 'root';
     const itemId =
       mode() === 'split'
@@ -895,6 +924,12 @@ export default function App() {
     if (mode() === 'uninstall' && uninstConfirmArmed()) {
       setUninstConfirmArmed(false);
       showFeedback(t().feedback.trashCancelled);
+      return;
+    }
+    // 2c. Armed destructive system command confirmation in Root -> disarm safely first
+    if (mode() === 'root' && armedConfirmId()) {
+      setArmedConfirmId(null);
+      showFeedback(t().feedback.actionCancelled);
       return;
     }
     // 3. In sub-view (split / canvas / slots / settings / onboarding / stats / uninstall) -> return to root preserving prior query
@@ -1262,6 +1297,7 @@ export default function App() {
 
       setPopoverOpen(false);
       setUninstConfirmArmed(false);
+      setArmedConfirmId(null);
       setMode('root');
 
       // Combine wake prebuffer + any characters buffered in the few ms before WebView ready
@@ -1593,6 +1629,19 @@ export default function App() {
     }
     const sel = selectedRootItem();
     if (sel) {
+      if (armedConfirmId() === sel.id) {
+        const locTitle = localizeProjectedItem(sel).title;
+        return {
+          summary: d.root.confirmPrompt(locTitle),
+          summaryDanger: true,
+          primary: f.confirmRun,
+          primaryKeycap: '↵',
+          primaryDanger: true,
+          secondary: c.cancel,
+          secondaryKeycap: '⎋',
+          danger: false,
+        };
+      }
       switch (sel.kind) {
         case 'app':
           return {
@@ -1748,6 +1797,8 @@ export default function App() {
       void submitSlots(true);
     } else if (m === 'split' && splitSource() !== 'clipboard' && splitItems().length > 0) {
       void executeSplitAt(splitIdx(), true);
+    } else if (m === 'root' && armedConfirmId()) {
+      void handleEsc();
     } else if (m === 'root' && totalRootCount() > 0) {
       void executeRootAt(rootIdx(), true);
     }
@@ -1781,6 +1832,7 @@ export default function App() {
             setUninstQuery(val);
             void runUninstallSearch(val);
           } else {
+            setArmedConfirmId(null);
             setRootQuery(val);
             void runRootQuery(val);
           }
@@ -1827,6 +1879,7 @@ export default function App() {
             isPortMode={isPortMode()}
             query={rootQuery()}
             selectedIndex={rootIdx()}
+            armedConfirmId={armedConfirmId()}
             cmdHeld={cmdHeld()}
             dimmed={mode() === 'slots'}
             onSelect={setRootIdx}
@@ -1944,9 +1997,11 @@ export default function App() {
       <FooterBar
         mode={mode()}
         contextSummary={footerInfo().summary}
+        summaryDanger={'summaryDanger' in footerInfo() && !!footerInfo().summaryDanger}
         feedback={feedback()}
         primaryLabel={footerInfo().primary}
         primaryKeycap={footerInfo().primaryKeycap}
+        primaryDanger={'primaryDanger' in footerInfo() && !!footerInfo().primaryDanger}
         secondaryLabel={footerInfo().secondary}
         secondaryKeycap={footerInfo().secondaryKeycap}
         secondaryDanger={footerInfo().danger}

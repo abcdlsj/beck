@@ -330,4 +330,35 @@ mod tests {
             "app:com.microsoft.VSCode"
         );
     }
+
+    #[test]
+    fn system_actions_are_searchable_bilingually_and_flag_confirmation() {
+        let mut engine = SearchEngine::new();
+        engine.set_entries(CatalogEntry::builtin_entries(ShuangpinScheme::Xiaohe));
+
+        let empty_trash = engine.search("empty trash", 8);
+        assert_eq!(empty_trash[0].id, "sys:empty-trash");
+        assert!(empty_trash[0].requires_confirmation);
+
+        let zh_trash = engine.search("qkfzl", 8);
+        assert!(zh_trash.iter().any(|it| it.id == "sys:empty-trash"));
+
+        let dark_mode = engine.search("dark mode", 8);
+        assert_eq!(dark_mode[0].id, "sys:toggle-appearance");
+        assert!(!dark_mode[0].requires_confirmation);
+
+        let lock = engine.search("lock screen", 8);
+        assert_eq!(lock[0].id, "sys:lock-screen");
+        assert!(!lock[0].requires_confirmation);
+
+        for danger_id in ["sys:empty-trash", "sys:restart", "sys:shut-down", "sys:log-out"] {
+            let entry = engine
+                .get_entry(danger_id)
+                .unwrap_or_else(|| panic!("missing system entry {danger_id}"));
+            assert!(
+                entry.project(None).requires_confirmation,
+                "{danger_id} must require confirmation"
+            );
+        }
+    }
 }
