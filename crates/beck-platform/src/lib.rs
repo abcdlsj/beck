@@ -6,6 +6,7 @@ pub mod event_tap;
 pub mod hotkey;
 pub mod keychain;
 pub mod panel;
+pub mod permissions;
 pub mod process;
 pub mod selection;
 pub mod uninstall;

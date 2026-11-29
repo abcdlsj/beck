@@ -1,6 +1,7 @@
 import { For, Show, createEffect } from 'solid-js';
 import type { ViewMode } from '../types/ipc';
 import { isImeComposing } from '../lib/ui';
+import { t } from '../lib/i18n';
 import { ChevronLeftIcon, ClearIcon } from './Icons';
 
 interface HeaderBarProps {
@@ -8,6 +9,8 @@ interface HeaderBarProps {
   query: string;
   onQueryChange: (q: string) => void;
   onBack: () => void;
+  onboardingStep?: number;
+  onOnboardingStepChange?: (step: number) => void;
   splitTitle: string;
   canvasBadge: string;
   isStreaming: boolean;
@@ -49,8 +52,8 @@ export function HeaderBar(props: HeaderBarProps) {
         type="button"
         class="header-clear-btn"
         tabIndex={-1}
-        title="Clear (Esc)"
-        aria-label="Clear query"
+        title={t().header.clearTitle}
+        aria-label={t().common.clear}
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => props.onQueryChange('')}
       >
@@ -68,7 +71,7 @@ export function HeaderBar(props: HeaderBarProps) {
           type="text"
           spellcheck={false}
           autocomplete="off"
-          placeholder="Search apps, commands, :port, or calculate…"
+          placeholder={t().header.searchPlaceholder}
           value={props.query}
           onInput={(e) => props.onQueryChange(e.currentTarget.value)}
         />
@@ -80,7 +83,7 @@ export function HeaderBar(props: HeaderBarProps) {
           type="button"
           class="header-capsule header-capsule-btn"
           tabIndex={-1}
-          title="Back to search (Esc)"
+          title={t().header.backToSearchTitle}
           onClick={props.onBack}
         >
           <ChevronLeftIcon />
@@ -92,7 +95,7 @@ export function HeaderBar(props: HeaderBarProps) {
           type="text"
           spellcheck={false}
           autocomplete="off"
-          placeholder={`Filter ${props.splitTitle.toLowerCase()}…`}
+          placeholder={t().header.filterPlaceholder(props.splitTitle)}
           value={props.query}
           onInput={(e) => props.onQueryChange(e.currentTarget.value)}
         />
@@ -104,7 +107,7 @@ export function HeaderBar(props: HeaderBarProps) {
           type="button"
           class="header-capsule header-capsule-btn"
           tabIndex={-1}
-          title={props.isStreaming ? 'Stop streaming (Esc)' : 'Back to search (Esc)'}
+          title={props.isStreaming ? t().header.stopStreamingTitle : t().header.backToSearchTitle}
           onClick={props.onBack}
         >
           <ChevronLeftIcon />
@@ -117,7 +120,7 @@ export function HeaderBar(props: HeaderBarProps) {
             type="text"
             spellcheck={false}
             autocomplete="off"
-            placeholder="Follow-up instruction (↵ to send, empty ↵ to copy)…"
+            placeholder={t().header.followupPlaceholder}
             value={props.followup}
             onInput={(e) => props.onFollowupChange(e.currentTarget.value)}
             onKeyDown={(e) => {
@@ -143,11 +146,11 @@ export function HeaderBar(props: HeaderBarProps) {
           type="button"
           class="header-capsule header-capsule-btn"
           tabIndex={-1}
-          title="Back to search (Esc)"
+          title={t().header.backToSearchTitle}
           onClick={props.onBack}
         >
           <ChevronLeftIcon />
-          <span>Uninstall</span>
+          <span>{t().header.uninstallBadge}</span>
         </button>
         <input
           ref={props.inputRef}
@@ -155,7 +158,7 @@ export function HeaderBar(props: HeaderBarProps) {
           type="text"
           spellcheck={false}
           autocomplete="off"
-          placeholder="Filter applications to uninstall…"
+          placeholder={t().header.uninstallPlaceholder}
           value={props.query}
           onInput={(e) => props.onQueryChange(e.currentTarget.value)}
         />
@@ -167,13 +170,44 @@ export function HeaderBar(props: HeaderBarProps) {
           type="button"
           class="header-capsule header-capsule-btn"
           tabIndex={-1}
-          title="Back to search (Esc)"
+          title={t().header.backToSearchTitle}
           onClick={props.onBack}
         >
           <ChevronLeftIcon />
-          <span>Settings (Beck)</span>
+          <span>{t().header.settingsTitle}</span>
         </button>
         <span class="header-subtitle">~/.config/beck/config.toml</span>
+      </Show>
+
+      <Show when={props.mode === 'onboarding'}>
+        <button
+          type="button"
+          class="header-capsule header-capsule-btn"
+          tabIndex={-1}
+          title={t().header.finishOnboardingTitle}
+          onClick={props.onBack}
+        >
+          <span>{t().header.welcomeTitle}</span>
+        </button>
+        <div class="onboarding-step-tabs" role="tablist">
+          <For each={t().onboarding.steps}>
+            {(st, idx) => (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={(props.onboardingStep ?? 0) === idx()}
+                class="onboarding-step-tab"
+                classList={{
+                  active: (props.onboardingStep ?? 0) === idx(),
+                  done: (props.onboardingStep ?? 0) > idx(),
+                }}
+                onClick={() => props.onOnboardingStepChange?.(idx())}
+              >
+                {st.label}
+              </button>
+            )}
+          </For>
+        </div>
       </Show>
 
       <Show when={props.mode === 'stats'}>
@@ -181,13 +215,13 @@ export function HeaderBar(props: HeaderBarProps) {
           type="button"
           class="header-capsule header-capsule-btn"
           tabIndex={-1}
-          title="Back to search (Esc)"
+          title={t().header.backToSearchTitle}
           onClick={props.onBack}
         >
           <ChevronLeftIcon />
-          <span>Stats &amp; Wrapped</span>
+          <span>{t().header.statsTitle}</span>
         </button>
-        <span class="header-subtitle">Local-first telemetry · state.db</span>
+        <span class="header-subtitle">{t().header.statsSubtitle}</span>
       </Show>
 
       <Show when={props.mode === 'slots'}>
@@ -195,7 +229,7 @@ export function HeaderBar(props: HeaderBarProps) {
           type="button"
           class="header-capsule header-capsule-btn"
           tabIndex={-1}
-          title="Back to search (Esc)"
+          title={t().header.backToSearchTitle}
           onClick={props.onSlotExitBack}
         >
           <ChevronLeftIcon />
@@ -217,7 +251,7 @@ export function HeaderBar(props: HeaderBarProps) {
                   type="text"
                   spellcheck={false}
                   autocomplete="off"
-                  placeholder="value"
+                  placeholder={t().header.slotPlaceholder}
                   value={props.slotValues[name] ?? ''}
                   onFocus={() => props.onSlotFocus(i())}
                   onInput={(e) => props.onSlotChange(name, e.currentTarget.value)}

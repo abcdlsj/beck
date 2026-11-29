@@ -2,6 +2,7 @@ import { For, Match, Show, Switch, createEffect, onCleanup } from 'solid-js';
 import type { SplitListItem, SplitPreviewResponse } from '../types/ipc';
 import { highlightCode, renderMarkdownHtml } from '../lib/markdown';
 import { createPointerMoveGuard, createScrollIndicator } from '../lib/ui';
+import { t } from '../lib/i18n';
 import { CopyIcon, PinIcon, SplitKindIcon } from './Icons';
 
 interface SplitInspectorProps {
@@ -51,7 +52,7 @@ export function SplitInspector(props: SplitInspectorProps) {
         <Show
           when={props.items.length > 0}
           fallback={
-            <div class="split-empty-state">No matching entries</div>
+            <div class="split-empty-state">{t().split.noEntries}</div>
           }
         >
           <For each={props.items}>
@@ -81,7 +82,7 @@ export function SplitInspector(props: SplitInspectorProps) {
                 <span class="split-item-title">{item.title}</span>
                 <span class="split-item-meta">
                   <Show when={item.pinned}>
-                    <span class="split-item-pin-icon" title="Pinned">
+                    <span class="split-item-pin-icon" title={t().split.pinned}>
                       <PinIcon />
                     </span>
                   </Show>
@@ -108,7 +109,7 @@ export function SplitInspector(props: SplitInspectorProps) {
             when={props.preview}
             fallback={
               <Show when={props.items.length === 0}>
-                <div class="split-empty-preview">Nothing selected</div>
+                <div class="split-empty-preview">{t().split.nothingSelected}</div>
               </Show>
             }
           >
@@ -150,7 +151,7 @@ export function SplitInspector(props: SplitInspectorProps) {
                       <div class="split-image-wrap">
                         <Show
                           when={b.data_uri}
-                          fallback={<span class="split-empty-preview">Image preview unavailable</span>}
+                          fallback={<span class="split-empty-preview">{t().split.imageUnavailable}</span>}
                         >
                           <img src={b.data_uri} alt="" draggable={false} />
                         </Show>
@@ -182,7 +183,7 @@ export function SplitInspector(props: SplitInspectorProps) {
                                 type="button"
                                 class="color-row color-row-btn"
                                 tabIndex={-1}
-                                title={`Copy ${row.label}`}
+                                title={t().split.copyColor(row.label)}
                                 onClick={() => props.onCopyColor?.(row.fmt)}
                               >
                                 <span class="color-row-key">{row.label}</span>
@@ -209,15 +210,15 @@ export function SplitInspector(props: SplitInspectorProps) {
           {(prev) => (
             <div class="split-meta-table tabular">
               <div class="split-meta-row">
-                <span class="split-meta-key">Source</span>
+                <span class="split-meta-key">{t().split.metaSource}</span>
                 <span class="split-meta-val">{prev().meta.source_label}</span>
               </div>
               <div class="split-meta-row">
-                <span class="split-meta-key">Recorded</span>
+                <span class="split-meta-key">{t().split.metaRecorded}</span>
                 <span class="split-meta-val">{prev().meta.time_label}</span>
               </div>
               <div class="split-meta-row">
-                <span class="split-meta-key">Size</span>
+                <span class="split-meta-key">{t().split.metaSize}</span>
                 <span class="split-meta-val">{prev().meta.size_label}</span>
               </div>
             </div>

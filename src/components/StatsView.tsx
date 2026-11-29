@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal, onCleanup } from 'solid-js';
 import type { UsageStatsReport } from '../types/ipc';
 import { createScrollIndicator } from '../lib/ui';
+import { t } from '../lib/i18n';
 
 interface StatsViewProps {
   report: UsageStatsReport | null;
@@ -9,14 +10,13 @@ interface StatsViewProps {
   onExportJson: () => void;
 }
 
-const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-
 function formatDuration(secs: number): string {
-  if (secs < 60) return `${secs}s`;
-  if (secs < 3600) return `${Math.round(secs / 60)}m`;
+  const dict = t().stats;
+  if (secs < 60) return dict.durationSec(secs);
+  if (secs < 3600) return dict.durationMin(Math.round(secs / 60));
   const h = Math.floor(secs / 3600);
   const m = Math.round((secs % 3600) / 60);
-  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  return dict.durationHr(h, m);
 }
 
 export function StatsView(props: StatsViewProps) {
@@ -44,7 +44,7 @@ export function StatsView(props: StatsViewProps) {
     >
       <Show
         when={props.report}
-        fallback={<div class="uninst-loading">Loading local stats…</div>}
+        fallback={<div class="uninst-loading">{t().stats.loading}</div>}
       >
         {(rep) => (
           <>
@@ -68,7 +68,7 @@ export function StatsView(props: StatsViewProps) {
                   classList={{ active: props.selectedYear === null }}
                   onClick={() => props.onYearChange(null)}
                 >
-                  All Time
+                  {t().stats.allTime}
                 </button>
               </div>
               <button
@@ -76,50 +76,50 @@ export function StatsView(props: StatsViewProps) {
                 class="settings-action-btn"
                 onClick={props.onExportJson}
               >
-                Export Wrapped JSON
+                {t().stats.exportJson}
               </button>
             </div>
 
             <div class="stats-kpi-grid tabular">
               <div class="stats-kpi-card">
                 <div class="stats-kpi-val">{rep().total_wakes}</div>
-                <div class="stats-kpi-label">Wakes</div>
+                <div class="stats-kpi-label">{t().stats.wakes}</div>
               </div>
               <div class="stats-kpi-card">
                 <div class="stats-kpi-val">{rep().total_actions}</div>
-                <div class="stats-kpi-label">Actions</div>
+                <div class="stats-kpi-label">{t().stats.actions}</div>
               </div>
               <div class="stats-kpi-card">
                 <div class="stats-kpi-val">{rep().active_days}</div>
-                <div class="stats-kpi-label">Active Days</div>
+                <div class="stats-kpi-label">{t().stats.activeDays}</div>
               </div>
               <div
                 class="stats-kpi-card"
                 title={
                   rep().current_streak_days > 0
-                    ? `Current streak: ${rep().current_streak_days}d`
+                    ? t().stats.streakTitle(rep().current_streak_days)
                     : undefined
                 }
               >
                 <div class="stats-kpi-val">{rep().longest_streak_days}d</div>
                 <div class="stats-kpi-label">
                   {rep().current_streak_days > 0
-                    ? `Streak · now ${rep().current_streak_days}d`
-                    : 'Best Streak'}
+                    ? t().stats.streakNow(rep().current_streak_days)
+                    : t().stats.bestStreak}
                 </div>
               </div>
               <div class="stats-kpi-card">
                 <div class="stats-kpi-val">{formatDuration(rep().estimated_time_saved_secs)}</div>
-                <div class="stats-kpi-label">Time Saved</div>
+                <div class="stats-kpi-label">{t().stats.timeSaved}</div>
               </div>
             </div>
 
             <div class="stats-columns">
               <div class="stats-panel">
-                <div class="stats-panel-title">Top Applications</div>
+                <div class="stats-panel-title">{t().stats.topApps}</div>
                 <Show
                   when={rep().top_apps.length > 0}
-                  fallback={<div class="stats-empty">Launch apps through beck to populate rankings</div>}
+                  fallback={<div class="stats-empty">{t().stats.topAppsEmpty}</div>}
                 >
                   <div class="stats-rank-list tabular">
                     <For each={rep().top_apps.slice(0, 6)}>
@@ -141,17 +141,17 @@ export function StatsView(props: StatsViewProps) {
               </div>
 
               <div class="stats-panel">
-                <div class="stats-panel-title">By Category</div>
+                <div class="stats-panel-title">{t().stats.byCategory}</div>
                 <Show
                   when={rep().category_breakdown.length > 0}
-                  fallback={<div class="stats-empty">No actions recorded yet</div>}
+                  fallback={<div class="stats-empty">{t().stats.byCategoryEmpty}</div>}
                 >
                   <div class="stats-rank-list tabular">
                     <For each={rep().category_breakdown.slice(0, 6)}>
                       {(cat) => (
                         <div class="stats-rank-row">
-                          <span class="stats-rank-name" style={{ 'text-transform': 'capitalize' }}>
-                            {cat.category}
+                          <span class="stats-rank-name">
+                            {t().stats.categories[cat.category] ?? cat.category}
                           </span>
                           <div class="stats-bar-track">
                             <div
@@ -170,11 +170,17 @@ export function StatsView(props: StatsViewProps) {
 
             <div class="stats-panel">
               <div class="stats-panel-header tabular">
-                <span class="stats-panel-title">Hourly Activity (24h)</span>
+                <span class="stats-panel-title">{t().stats.hourlyActivity}</span>
                 <span class="stats-panel-sub">
                   {hoveredHour() !== null
-                    ? `${String(hoveredHour()).padStart(2, '0')}:00 · ${rep().hourly_distribution[hoveredHour()!] ?? 0} events`
-                    : `Peak ${String(rep().peak_hour).padStart(2, '0')}:00 · Busiest ${WEEKDAYS[rep().busiest_weekday] ?? 'Mon'}`}
+                    ? t().stats.hourlyHover(
+                        String(hoveredHour()).padStart(2, '0'),
+                        rep().hourly_distribution[hoveredHour()!] ?? 0,
+                      )
+                    : t().stats.hourlyPeak(
+                        String(rep().peak_hour).padStart(2, '0'),
+                        t().stats.weekdays[rep().busiest_weekday] ?? t().stats.weekdays[0],
+                      )}
                 </span>
               </div>
               <div

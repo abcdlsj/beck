@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, onCleanup } from 'solid-js';
 import type { UninstallAppRow, UninstallPlan } from '../types/ipc';
 import { assetUrl } from '../lib/tauri';
 import { createScrollIndicator } from '../lib/ui';
+import { t } from '../lib/i18n';
 import { AppIconImg, KindIcon } from './Icons';
 
 interface UninstallViewProps {
@@ -81,7 +82,7 @@ export function UninstallView(props: UninstallViewProps) {
         <Show
           when={props.apps.length > 0}
           fallback={
-            <div class="split-empty-state">No matching applications</div>
+            <div class="split-empty-state">{t().uninstall.noApps}</div>
           }
         >
           <For each={props.apps}>
@@ -123,7 +124,7 @@ export function UninstallView(props: UninstallViewProps) {
           when={!props.loadingPlan ? props.plan : null}
           fallback={
             <div class="uninst-loading">
-              {props.loadingPlan ? 'Scanning ~/Library leftovers…' : 'Select an application'}
+              {props.loadingPlan ? t().uninstall.scanning : t().uninstall.selectApp}
             </div>
           }
         >
@@ -146,14 +147,14 @@ export function UninstallView(props: UninstallViewProps) {
                     <div class="uninst-hero-title-row">
                       <span class="uninst-hero-title">{plan().app_name}</span>
                       <Show when={plan().is_running}>
-                        <span class="uninst-pill warn">Running · will quit</span>
+                        <span class="uninst-pill warn">{t().uninstall.runningWillQuit}</span>
                       </Show>
                       <Show when={plan().is_protected}>
-                        <span class="uninst-pill muted">Protected</span>
+                        <span class="uninst-pill muted">{t().uninstall.protected}</span>
                       </Show>
                     </div>
                     <div class="uninst-hero-sub tabular">
-                      {plan().bundle_id ?? plan().app_path} · {plan().items.length} items ·{' '}
+                      {plan().bundle_id ?? plan().app_path} · {t().uninstall.itemsCount(plan().items.length)} ·{' '}
                       {plan().total_size_label}
                     </div>
                   </div>
@@ -171,7 +172,7 @@ export function UninstallView(props: UninstallViewProps) {
                     when={!plan().is_protected}
                     fallback={
                       <div class="uninst-protected-note">
-                        {plan().protected_reason ?? 'Protected macOS system application cannot be uninstalled.'}
+                        {plan().protected_reason ?? t().uninstall.protectedFallback}
                       </div>
                     }
                   >
@@ -208,13 +209,13 @@ export function UninstallView(props: UninstallViewProps) {
                           tabIndex={-1}
                           onClick={() => props.onToggleAll(!allSelected())}
                         >
-                          {allSelected() ? 'Deselect All' : 'Select All'}
+                          {allSelected() ? t().uninstall.deselectAll : t().uninstall.selectAll}
                         </button>
                       </Show>
                       <span class="uninst-action-note tabular">
                         {props.confirmArmed
-                          ? 'Press ⌘↵ again or click · ⎋ cancel'
-                          : `${selectedSummary().count}/${selectedSummary().total} · moves to Trash`}
+                          ? t().uninstall.confirmHint
+                          : t().uninstall.selectedMovesToTrash(selectedSummary().count, selectedSummary().total)}
                       </span>
                     </div>
                     <button
@@ -225,10 +226,10 @@ export function UninstallView(props: UninstallViewProps) {
                       onClick={props.onRequestUninstall}
                     >
                       {props.executing
-                        ? 'Moving to Trash…'
+                        ? t().uninstall.movingToTrash
                         : props.confirmArmed
-                          ? `Confirm Trash (${selectedSummary().count} · ${formatBytesUi(selectedSummary().bytes)})`
-                          : `Move to Trash (${formatBytesUi(selectedSummary().bytes)})`}
+                          ? t().uninstall.confirmTrashBtn(selectedSummary().count, formatBytesUi(selectedSummary().bytes))
+                          : t().uninstall.moveToTrashBtn(formatBytesUi(selectedSummary().bytes))}
                     </button>
                   </div>
                 </Show>

@@ -35,15 +35,25 @@ use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BootstrapState {
+    pub language: String,
     pub theme: String,
+    pub layout_size: String,
     pub interface_font: String,
     pub text_font: String,
     pub hotkey: String,
+    pub shuangpin_scheme: String,
     pub clipboard_enter_action: String,
     pub config_path: String,
+    pub onboarding_completed: bool,
     pub frontmost_app: Option<String>,
     pub has_selection: bool,
     pub selection_chars: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemPermissionsStatus {
+    pub accessibility_trusted: bool,
+    pub event_tap_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,7 +75,9 @@ pub struct RootQueryResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsSnapshot {
+    pub language: String,
     pub theme: String,
+    pub layout_size: String,
     pub interface_font: String,
     pub text_font: String,
     pub hotkey: String,
@@ -77,7 +89,9 @@ pub struct SettingsSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsPatch {
+    pub language: Option<String>,
     pub theme: Option<String>,
+    pub layout_size: Option<String>,
     pub interface_font: Option<String>,
     pub text_font: Option<String>,
     pub hotkey: Option<String>,
@@ -132,6 +146,7 @@ pub enum ExecuteResponse {
         slots: Vec<String>,
     },
     EnterSettings,
+    EnterOnboarding,
     EnterStats,
     EnterUninstall {
         app_id: Option<String>,
@@ -205,7 +220,9 @@ pub struct SplitPreviewResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WakePayload {
+    pub language: String,
     pub theme: String,
+    pub layout_size: String,
     pub interface_font: String,
     pub text_font: String,
     pub clipboard_enter_action: String,
@@ -597,7 +614,7 @@ impl BeckDaemon {
             *self.event_tap_state.write() = Some(Arc::clone(tap.state()));
             *self._event_tap.lock() = Some(tap);
 
-            // 7. Primary macOS Carbon RegisterEventHotKey (works without Accessibility permission)
+            // 7. Co-active macOS Carbon RegisterEventHotKey (Secure Input & no-Accessibility fallback)
             self.register_carbon_hotkey(&app_handle, &hotkey);
         }
 
@@ -624,33 +641,47 @@ impl BeckDaemon {
         let _ = app_handle.run_on_main_thread(move || {
             let d_press = Arc::clone(&d);
             let on_press: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-                if let Some(ref tap) = *d_press.event_tap_state.read()
-                    && !tap.panel_visible.load(std::sync::atomic::Ordering::SeqCst)
-                {
-                    tap.arm_wake_prebuffer();
+                if let Some(ref tap) = *d_press.event_tap_state.read() {
+                    if !tap.try_claim_hotkey_trigger() {
+                        return;
+                    }
+                    if !tap.panel_visible.load(std::sync::atomic::Ordering::SeqCst) {
+                        tap.arm_wake_prebuffer();
+                    }
                 }
                 d_press.toggle_panel(&handle_cb);
             });
             match beck_platform::hotkey::register_global_hotkey_on_main_thread(&spec, Some(on_press))
             {
-                Ok(()) => {
-                    if let Some(ref tap) = *d.event_tap_state.read() {
-                        tap.set_carbon_handles_hotkey(true);
-                    }
-                    tracing::info!("Registered macOS Carbon global hotkey: {spec}");
+                Ok(beck_platform::hotkey::CarbonHotkeyMode::Exclusive) => {
+                    tracing::info!("Registered exclusive macOS Carbon hotkey fallback: {spec}");
+                }
+                Ok(beck_platform::hotkey::CarbonHotkeyMode::Shared) => {
+                    tracing::warn!(
+                        "Registered shared macOS Carbon hotkey fallback for '{spec}' (another app also registered it; CGEventTap remains primary when Accessibility is granted)"
+                    );
                 }
                 Err(err) => {
-                    if let Some(ref tap) = *d.event_tap_state.read() {
-                        tap.set_carbon_handles_hotkey(false);
-                    }
-                    tracing::warn!("Carbon global hotkey registration failed for '{spec}': {err}");
-                    let _ = handle.emit(
-                        "beck:feedback",
-                        FooterFeedbackEvent {
-                            message: format!("Hotkey '{spec}' conflict (check macOS Spotlight shortcut)"),
-                            is_error: true,
-                        },
+                    let tap_active = d
+                        .event_tap_state
+                        .read()
+                        .as_ref()
+                        .map(|t| t.is_tap_active())
+                        .unwrap_or(false);
+                    tracing::warn!(
+                        "Carbon global hotkey registration failed for '{spec}' (tap_active={tap_active}): {err}"
                     );
+                    if !tap_active {
+                        let _ = handle.emit(
+                            "beck:feedback",
+                            FooterFeedbackEvent {
+                                message: format!(
+                                    "Hotkey '{spec}' conflict (check macOS Spotlight shortcut)"
+                                ),
+                                is_error: true,
+                            },
+                        );
+                    }
                 }
             }
         });
@@ -882,7 +913,7 @@ impl BeckDaemon {
             .map(|s| s.panel_visible.load(std::sync::atomic::Ordering::SeqCst))
             .unwrap_or(false);
 
-        if is_visible {
+        if is_visible && beck_platform::panel::is_beck_frontmost() {
             self.hide_panel(app_handle);
         } else {
             self.show_panel(app_handle);
@@ -936,15 +967,18 @@ impl BeckDaemon {
             tap.set_panel_visible(true);
         }
 
-        let (theme, interface_font, text_font, clipboard_enter_action) = {
+        let (language, theme, layout_size, interface_font, text_font, clipboard_enter_action) = {
             let ws = self.workspace.read();
             (
+                ws.config.general.normalized_language().to_string(),
                 ws.config.general.theme.clone(),
+                ws.config.general.normalized_layout_size().to_string(),
                 ws.config.general.interface_font.clone(),
                 ws.config.general.text_font.clone(),
                 ws.config.clipboard.normalized_enter_action().to_string(),
             )
         };
+        let preset = beck_platform::panel::PanelSizePreset::from_layout_size(&layout_size);
         let prebuffered = self
             .event_tap_state
             .read()
@@ -958,7 +992,7 @@ impl BeckDaemon {
                     .load(std::sync::atomic::Ordering::Relaxed),
             )
         } else {
-            beck_platform::panel::PANEL_MAX_HEIGHT
+            preset.max_height
         };
 
         let handle_ui = app_handle.clone();
@@ -966,8 +1000,9 @@ impl BeckDaemon {
             if let Some(win) = handle_ui.get_webview_window("main") {
                 if let Ok(ns_win) = win.ns_window() {
                     unsafe {
-                        beck_platform::panel::reposition_panel_top_22_percent(
+                        beck_platform::panel::reposition_panel_for_preset(
                             ns_win,
+                            preset,
                             target_height,
                         );
                         beck_platform::panel::show_panel_non_activating(ns_win);
@@ -983,7 +1018,9 @@ impl BeckDaemon {
         let _ = app_handle.emit(
             "beck:wake",
             WakePayload {
+                language,
                 theme,
+                layout_size,
                 interface_font,
                 text_font,
                 clipboard_enter_action,
@@ -1180,10 +1217,34 @@ impl BeckDaemon {
         Ok(path_str)
     }
 
+    pub fn get_permissions_status(&self) -> SystemPermissionsStatus {
+        let event_tap_active = self
+            .event_tap_state
+            .read()
+            .as_ref()
+            .map(|t| t.is_tap_active())
+            .unwrap_or(false);
+        SystemPermissionsStatus {
+            accessibility_trusted: beck_platform::permissions::is_accessibility_trusted(),
+            event_tap_active,
+        }
+    }
+
+    pub fn complete_onboarding(&self) -> Result<()> {
+        self.db.mark_onboarding_completed()
+    }
+
+    pub fn active_panel_preset(&self) -> beck_platform::panel::PanelSizePreset {
+        let size = self.workspace.read().config.general.normalized_layout_size();
+        beck_platform::panel::PanelSizePreset::from_layout_size(size)
+    }
+
     pub fn get_settings(&self) -> SettingsSnapshot {
         let ws = self.workspace.read();
         SettingsSnapshot {
+            language: ws.config.general.normalized_language().to_string(),
             theme: ws.config.general.theme.clone(),
+            layout_size: ws.config.general.normalized_layout_size().to_string(),
             interface_font: ws.config.general.interface_font.clone(),
             text_font: ws.config.general.text_font.clone(),
             hotkey: ws.config.general.hotkey.clone(),
@@ -1200,12 +1261,36 @@ impl BeckDaemon {
     ) -> Result<SettingsSnapshot> {
         let mut rebuild_needed = false;
         let mut new_hotkey: Option<String> = None;
+        let mut new_layout_size: Option<String> = None;
 
         let snapshot = {
             let mut ws = self.workspace.write();
+            if let Some(lang) = patch.language {
+                let normalized = match lang.trim().to_ascii_lowercase().as_str() {
+                    "zh" | "zh-cn" | "zh-hans" => Some("zh"),
+                    "en" | "en-us" => Some("en"),
+                    "system" => Some("system"),
+                    _ => None,
+                };
+                if let Some(l) = normalized {
+                    ws.config.general.language = l.to_string();
+                }
+            }
             if let Some(theme) = patch.theme {
                 if matches!(theme.as_str(), "system" | "dark" | "light") {
                     ws.config.general.theme = theme;
+                }
+            }
+            if let Some(layout) = patch.layout_size {
+                let normalized = match layout.trim().to_ascii_lowercase().as_str() {
+                    "compact" => Some("compact"),
+                    "large" => Some("large"),
+                    "default" | "medium" => Some("default"),
+                    _ => None,
+                };
+                if let Some(sz) = normalized {
+                    ws.config.general.layout_size = sz.to_string();
+                    new_layout_size = Some(sz.to_string());
                 }
             }
             if let Some(font) = patch.interface_font {
@@ -1243,7 +1328,9 @@ impl BeckDaemon {
             }
             ws.config.save(&self.paths.config_file())?;
             SettingsSnapshot {
+                language: ws.config.general.normalized_language().to_string(),
                 theme: ws.config.general.theme.clone(),
+                layout_size: ws.config.general.normalized_layout_size().to_string(),
                 interface_font: ws.config.general.interface_font.clone(),
                 text_font: ws.config.general.text_font.clone(),
                 hotkey: ws.config.general.hotkey.clone(),
@@ -1253,6 +1340,27 @@ impl BeckDaemon {
                 config_path: self.paths.config_file().to_string_lossy().to_string(),
             }
         };
+
+        if let Some(sz) = new_layout_size
+            && let Some(handle) = self.app_handle.read().clone()
+        {
+            let preset = beck_platform::panel::PanelSizePreset::from_layout_size(&sz);
+            self.record_panel_height(preset.max_height);
+            let handle_ui = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if let Some(win) = handle_ui.get_webview_window("main")
+                    && let Ok(ns_win) = win.ns_window()
+                {
+                    unsafe {
+                        beck_platform::panel::reposition_panel_for_preset(
+                            ns_win,
+                            preset,
+                            preset.max_height,
+                        );
+                    }
+                }
+            });
+        }
 
         if let Some(hk) = new_hotkey {
             if let Some(ref tap) = *self.event_tap_state.read() {
@@ -1461,6 +1569,7 @@ impl BeckDaemon {
             CatalogPayload::OpenClipboardHistory => ("open_clipboard", "clipboard"),
             CatalogPayload::OpenSnippetsBrowser => ("open_snippets", "snippet"),
             CatalogPayload::OpenSettings => ("open_settings", "builtin"),
+            CatalogPayload::OpenOnboarding => ("open_onboarding", "builtin"),
             CatalogPayload::OpenStats => ("open_stats", "builtin"),
             CatalogPayload::OpenUninstall => ("open_uninstall", "builtin"),
             CatalogPayload::OpenConfigFile => ("open_config", "builtin"),
@@ -1517,6 +1626,7 @@ impl BeckDaemon {
                 title: "Snippets".into(),
             }),
             CatalogPayload::OpenSettings => Ok(ExecuteResponse::EnterSettings),
+            CatalogPayload::OpenOnboarding => Ok(ExecuteResponse::EnterOnboarding),
             CatalogPayload::OpenStats => Ok(ExecuteResponse::EnterStats),
             CatalogPayload::OpenUninstall => Ok(ExecuteResponse::EnterUninstall { app_id: None }),
             CatalogPayload::OpenConfigFile => {

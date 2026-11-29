@@ -2,6 +2,7 @@ import { For, Show, createEffect, onCleanup } from 'solid-js';
 import type { CalcResult, FallbackRow, ProjectedItem } from '../types/ipc';
 import { assetUrl } from '../lib/tauri';
 import { createPointerMoveGuard, createScrollIndicator } from '../lib/ui';
+import { localizeBadge, localizeProjectedItem, t } from '../lib/i18n';
 import { AppIconImg, ArrowRightIcon, KindIcon } from './Icons';
 
 interface RootListProps {
@@ -78,9 +79,10 @@ export function RootList(props: RootListProps) {
       </Show>
 
       <For each={props.items}>
-        {(item, i) => {
+        {(rawItem, i) => {
+          const item = () => localizeProjectedItem(rawItem);
           const rowIndex = () => (hasCalc() ? i() + 1 : i());
-          const iconSrc = () => assetUrl(item.icon_path);
+          const iconSrc = () => assetUrl(item().icon_path);
           return (
             <div
               data-row-idx={rowIndex()}
@@ -96,8 +98,8 @@ export function RootList(props: RootListProps) {
                   when={iconSrc()}
                   fallback={
                     <Show
-                      when={item.color_hex}
-                      fallback={<KindIcon kind={item.kind} />}
+                      when={item().color_hex}
+                      fallback={<KindIcon kind={item().kind} />}
                     >
                       {(hex) => (
                         <span
@@ -108,13 +110,13 @@ export function RootList(props: RootListProps) {
                     </Show>
                   }
                 >
-                  {(src) => <AppIconImg src={src()} kind={item.kind} />}
+                  {(src) => <AppIconImg src={src()} kind={item().kind} />}
                 </Show>
               </div>
 
               <div class="row-text-area">
-                <span class="row-title">{item.title}</span>
-                <span class="row-subtitle tabular">{item.subtitle}</span>
+                <span class="row-title">{item().title}</span>
+                <span class="row-subtitle tabular">{item().subtitle}</span>
               </div>
 
               <div class="row-meta-right">
@@ -122,15 +124,15 @@ export function RootList(props: RootListProps) {
                   when={props.cmdHeld && rowIndex() < 8}
                   fallback={
                     <>
-                      <Show when={item.arg_slots.length > 0}>
-                        <span class="row-slot-badge tabular" title={`Parameters: ${item.arg_slots.join(', ')}`}>
-                          ⇥ {item.arg_slots.length}
+                      <Show when={item().arg_slots.length > 0}>
+                        <span class="row-slot-badge tabular" title={t().root.paramsTitle(item().arg_slots)}>
+                          ⇥ {item().arg_slots.length}
                         </span>
                       </Show>
-                      <Show when={item.pinned_alias}>
+                      <Show when={item().pinned_alias}>
                         {(alias) => <span class="row-alias-badge">{alias()}</span>}
                       </Show>
-                      <span class="row-type-badge tabular">{item.badge}</span>
+                      <span class="row-type-badge tabular">{item().badge}</span>
                     </>
                   }
                 >
@@ -145,8 +147,8 @@ export function RootList(props: RootListProps) {
       <Show when={props.isPortMode && props.items.length === 0}>
         <div class="list-empty-state tabular">
           {props.query.trim().length > 1
-            ? `No listening process matching ${props.query.trim()}`
-            : 'No listening TCP/UDP ports detected'}
+            ? t().root.noPortMatching(props.query.trim())
+            : t().root.noPortsDetected}
         </div>
       </Show>
 
@@ -172,7 +174,7 @@ export function RootList(props: RootListProps) {
               <div class="row-meta-right">
                 <Show
                   when={props.cmdHeld && i() < 8}
-                  fallback={<span class="row-type-badge">{row.badge}</span>}
+                  fallback={<span class="row-type-badge">{localizeBadge(row.badge)}</span>}
                 >
                   <span class="row-cmd-index tabular">⌘{i() + 1}</span>
                 </Show>

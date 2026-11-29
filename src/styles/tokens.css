@@ -1,25 +1,50 @@
 /* beck Visual Design System — Quiet Precision (DESIGN.md Chapter 5) */
 
 :root {
-  --font-ui: "Avenir Next", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-text: "SF Mono", "PingFang SC", ui-monospace, Menlo, monospace;
-  --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
+  --font-ui: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+  --font-text: "JetBrains Mono", "JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "JetBrainsMonoNL Nerd Font", ui-monospace, Menlo, "PingFang SC", monospace;
+  --font-mono: "JetBrains Mono", "JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "JetBrainsMonoNL Nerd Font", ui-monospace, Menlo, monospace;
 
-  /* Dark HUD (Default) — high-opacity frosted glass & AAA/AA+ foreground contrast */
-  --bg-glass: rgba(22, 22, 26, 0.94);
-  --border-outer: rgba(255, 255, 255, 0.20);
-  --rim-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.16);
+  /* Unified Layout Size Tokens — Default (760×504) */
+  --header-h: 56px;
+  --footer-h: 34px;
+  --stage-max-h: 414px;
+  --row-h: 44px;
+  --calc-card-h: 76px;
+  --split-left-w: 284px;
+  --split-item-h: 40px;
+  --popover-w: 272px;
+  --popover-max-h: 220px;
+  --settings-row-min-h: 54px;
+  --sparkline-h: 58px;
+  --fs-search: 20px;
+  --fs-title: 15px;
+  --fs-body: 14px;
+  --fs-sub: 13px;
+  --fs-meta: 12px;
+  --fs-code: 13px;
+  --lh-title: 22px;
+  --lh-body: 20px;
+  --lh-sub: 19px;
+  --control-h: 28px;
+  --seg-h: 26px;
+  --keycap-h: 20px;
+
+  /* Dark HUD (Opaque interior layer so WKWebView uses native opaque text rasterization) */
+  --bg-glass: #17171B;
+  --border-outer: rgba(255, 255, 255, 0.18);
+  --rim-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
   --shadow-outer: 0 22px 60px rgba(0, 0, 0, 0.60), 0 4px 16px rgba(0, 0, 0, 0.44);
   --divider: rgba(255, 255, 255, 0.10);
   --row-hover: rgba(255, 255, 255, 0.055);
   --row-selected: rgba(255, 255, 255, 0.14);
   --row-selected-ring: rgba(255, 255, 255, 0.10);
   --text-primary: #FFFFFF;
-  --text-list-title: #ECECF2;
-  --text-secondary: #C2C2CC;
-  --text-tertiary: #9494A2;
-  --surface-slot: rgba(255, 255, 255, 0.08);
-  --surface-popover: rgba(28, 28, 33, 0.98);
+  --text-list-title: #F2F2F7;
+  --text-secondary: #CFCFD9;
+  --text-tertiary: #A2A2B0;
+  --surface-slot: rgba(255, 255, 255, 0.075);
+  --surface-popover: #1E1E24;
   --border-keycap: rgba(255, 255, 255, 0.18);
   --danger: #FF7878;
   --warn: #F7B43E;
@@ -28,29 +53,83 @@
   --syn-keyword: #E0E2EC;
   --syn-string: #A8CEBF;
   --syn-number: #DEC9A4;
-  --syn-comment: #8E8E9C;
+  --syn-comment: #9B9BAA;
 
   /* Checkerboard for transparent PNG preview */
   --checker-a: rgba(255, 255, 255, 0.06);
   --checker-b: rgba(0, 0, 0, 0.18);
 }
 
+:root[data-layout="compact"] {
+  /* Compact Layout (680×440) — tight & classic */
+  --header-h: 52px;
+  --footer-h: 30px;
+  --stage-max-h: 358px;
+  --row-h: 40px;
+  --calc-card-h: 68px;
+  --split-left-w: 256px;
+  --split-item-h: 36px;
+  --popover-w: 240px;
+  --popover-max-h: 186px;
+  --settings-row-min-h: 48px;
+  --sparkline-h: 42px;
+  --fs-search: 18px;
+  --fs-title: 14px;
+  --fs-body: 13px;
+  --fs-sub: 12px;
+  --fs-meta: 11px;
+  --fs-code: 12px;
+  --lh-title: 20px;
+  --lh-body: 18px;
+  --lh-sub: 17px;
+  --control-h: 26px;
+  --seg-h: 24px;
+  --keycap-h: 18px;
+}
+
+:root[data-layout="large"] {
+  /* Large Layout (860×576) — spacious & effortless reading */
+  --header-h: 62px;
+  --footer-h: 38px;
+  --stage-max-h: 476px;
+  --row-h: 50px;
+  --calc-card-h: 84px;
+  --split-left-w: 316px;
+  --split-item-h: 44px;
+  --popover-w: 304px;
+  --popover-max-h: 256px;
+  --settings-row-min-h: 60px;
+  --sparkline-h: 76px;
+  --fs-search: 22px;
+  --fs-title: 16px;
+  --fs-body: 15px;
+  --fs-sub: 14px;
+  --fs-meta: 13px;
+  --fs-code: 14px;
+  --lh-title: 24px;
+  --lh-body: 22px;
+  --lh-sub: 20px;
+  --control-h: 30px;
+  --seg-h: 28px;
+  --keycap-h: 22px;
+}
+
 :root[data-theme="light"] {
-  /* Crisp Light — high-opacity frosted surface & deep obsidian ink for zero bleed-through */
-  --bg-glass: rgba(252, 252, 254, 0.94);
-  --border-outer: rgba(0, 0, 0, 0.16);
-  --rim-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.75);
+  /* Crisp Light — 100% opaque surface inside rounded shell for razor-sharp native macOS text */
+  --bg-glass: #FBFBFD;
+  --border-outer: rgba(0, 0, 0, 0.15);
+  --rim-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.90);
   --shadow-outer: 0 20px 52px rgba(0, 0, 0, 0.18), 0 3px 12px rgba(0, 0, 0, 0.10);
   --divider: rgba(0, 0, 0, 0.09);
-  --row-hover: rgba(0, 0, 0, 0.038);
-  --row-selected: rgba(0, 0, 0, 0.085);
+  --row-hover: rgba(0, 0, 0, 0.04);
+  --row-selected: rgba(0, 0, 0, 0.08);
   --row-selected-ring: rgba(0, 0, 0, 0.08);
-  --text-primary: #0F0F12;
-  --text-list-title: #1C1C21;
-  --text-secondary: #484852;
-  --text-tertiary: #6C6C78;
-  --surface-slot: rgba(0, 0, 0, 0.06);
-  --surface-popover: rgba(254, 254, 255, 0.98);
+  --text-primary: #0D0D10;
+  --text-list-title: #141418;
+  --text-secondary: #3C3C46;
+  --text-tertiary: #565662;
+  --surface-slot: #F1F1F5;
+  --surface-popover: #FFFFFF;
   --border-keycap: rgba(0, 0, 0, 0.16);
   --danger: #C92A2C;
   --warn: #A86406;
@@ -58,7 +137,7 @@
   --syn-keyword: #1A1C24;
   --syn-string: #225C46;
   --syn-number: #6B4B1F;
-  --syn-comment: #6C6C78;
+  --syn-comment: #565662;
 
   --checker-a: rgba(0, 0, 0, 0.045);
   --checker-b: rgba(0, 0, 0, 0.10);
@@ -80,7 +159,7 @@ body,
 #root {
   margin: 0;
   padding: 0;
-  width: 680px;
+  width: 100%;
   height: 100%;
   overflow: hidden;
   background: transparent;
@@ -88,13 +167,16 @@ body,
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-optical-sizing: auto;
   overscroll-behavior: none;
 }
 
-/* Light mode uses native macOS glyph weight instead of thin antialiased strokes */
+/* On opaque light surfaces (#FBFBFD), subpixel-antialiased matches Safari/AppKit stem weight */
+:root[data-theme="light"],
 :root[data-theme="light"] body,
 :root[data-theme="light"] #root {
-  -webkit-font-smoothing: auto;
+  -webkit-font-smoothing: subpixel-antialiased;
 }
 
 .tabular {
@@ -140,26 +222,26 @@ body,
   background: var(--text-tertiary);
 }
 
-/* Wake 90ms & Hide 60ms animations; zero internal transitions (Section 6.6) */
+/* Wake 90ms & Hide 60ms animations using pixel-aligned translation (no scale blur) */
 @keyframes panel-wake {
   from {
     opacity: 0;
-    transform: scale(0.985);
+    transform: translateY(-3px);
   }
   to {
     opacity: 1;
-    transform: scale(1);
+    transform: translateY(0);
   }
 }
 
 @keyframes panel-hide {
   from {
     opacity: 1;
-    transform: scale(1);
+    transform: translateY(0);
   }
   to {
     opacity: 0;
-    transform: scale(0.99);
+    transform: translateY(-2px);
   }
 }
 

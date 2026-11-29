@@ -16,8 +16,8 @@
       {
         "label": "main",
         "title": "Beck",
-        "width": 680,
-        "height": 440,
+        "width": 760,
+        "height": 504,
         "resizable": false,
         "decorations": false,
         "transparent": true,

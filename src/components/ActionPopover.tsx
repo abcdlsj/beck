@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import type { SecondaryAction } from '../types/ipc';
 import { createPointerMoveGuard, createScrollIndicator, isImeComposing } from '../lib/ui';
+import { t } from '../lib/i18n';
 
 interface ActionPopoverProps {
   open: boolean;
@@ -155,23 +156,23 @@ export function ActionPopover(props: ActionPopoverProps) {
           when={!aliasMode()}
           fallback={
             <div class="alias-prompt-bar">
-              <div class="alias-prompt-label">Pin deterministic alias (ranks #0):</div>
+              <div class="alias-prompt-label">{t().popover.aliasPrompt}</div>
               <input
                 ref={aliasEl}
                 class="alias-prompt-input"
                 type="text"
                 spellcheck={false}
                 autocomplete="off"
-                placeholder="e.g. c, tr, cb"
+                placeholder={t().popover.aliasPlaceholder}
                 value={aliasInput()}
                 onInput={(e) => setAliasInput(e.currentTarget.value)}
               />
               <div class="alias-prompt-hint">
                 <span>
-                  <span class="keycap">↵</span> Save
+                  <span class="keycap">↵</span> {t().common.save}
                 </span>
                 <span>
-                  <span class="keycap">⎋</span> Back
+                  <span class="keycap">⎋</span> {t().common.back}
                 </span>
               </div>
             </div>
@@ -183,7 +184,7 @@ export function ActionPopover(props: ActionPopoverProps) {
             type="text"
             spellcheck={false}
             autocomplete="off"
-            placeholder="Filter actions…"
+            placeholder={t().popover.filterPlaceholder}
             value={filter()}
             onInput={(e) => {
               setFilter(e.currentTarget.value);
@@ -197,7 +198,7 @@ export function ActionPopover(props: ActionPopoverProps) {
           >
             <Show
               when={filtered().length > 0}
-              fallback={<div class="action-popover-empty">No matching actions</div>}
+              fallback={<div class="action-popover-empty">{t().popover.noActions}</div>}
             >
               <For each={filtered()}>
                 {(act, i) => (

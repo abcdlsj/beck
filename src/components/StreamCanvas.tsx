@@ -1,6 +1,7 @@
 import { Show, createEffect, createSignal, onCleanup } from 'solid-js';
 import { renderMarkdownHtml } from '../lib/markdown';
 import { createScrollIndicator } from '../lib/ui';
+import { t } from '../lib/i18n';
 
 interface StreamCanvasProps {
   content: string;
@@ -63,7 +64,7 @@ export function StreamCanvas(props: StreamCanvasProps) {
               <div>{err()}</div>
               <div class="inline-error-actions">
                 <span class="inline-error-hint">
-                  Retry with fallback model or check provider settings.
+                  {t().stream.errorHint}
                 </span>
                 <div class="inline-error-btns">
                   <button
@@ -72,7 +73,7 @@ export function StreamCanvas(props: StreamCanvasProps) {
                     tabIndex={-1}
                     onClick={() => props.onRetry?.()}
                   >
-                    Retry ⌘R
+                    {t().stream.retryBtn}
                   </button>
                   <button
                     type="button"
@@ -80,7 +81,7 @@ export function StreamCanvas(props: StreamCanvasProps) {
                     tabIndex={-1}
                     onClick={() => props.onOpenSettings?.()}
                   >
-                    Settings ⌘,
+                    {t().stream.settingsBtn}
                   </button>
                 </div>
               </div>
@@ -89,7 +90,7 @@ export function StreamCanvas(props: StreamCanvasProps) {
         </Show>
 
         <Show when={props.isStreaming && props.content.length === 0 && !props.errorMessage}>
-          <div class="stream-waiting-hint">Waiting for response…</div>
+          <div class="stream-waiting-hint">{t().stream.waiting}</div>
         </Show>
 
         <Show when={props.content.length > 0}>
@@ -107,7 +108,7 @@ export function StreamCanvas(props: StreamCanvasProps) {
           tabIndex={-1}
           onClick={jumpToBottom}
         >
-          ↓ Latest
+          {t().stream.latest}
         </button>
       </Show>
     </div>

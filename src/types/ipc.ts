@@ -9,16 +9,28 @@ export type CatalogKind =
   | 'script'
   | 'builtin';
 
+export type LanguagePref = 'system' | 'en' | 'zh';
+export type LayoutSize = 'compact' | 'default' | 'large';
+
 export interface BootstrapState {
+  language: LanguagePref | string;
   theme: string;
+  layout_size: LayoutSize | string;
   interface_font: string;
   text_font: string;
   hotkey: string;
+  shuangpin_scheme: string;
   clipboard_enter_action: 'paste' | 'copy' | string;
   config_path: string;
+  onboarding_completed: boolean;
   frontmost_app: string | null;
   has_selection: boolean;
   selection_chars: number;
+}
+
+export interface SystemPermissionsStatus {
+  accessibility_trusted: boolean;
+  event_tap_active: boolean;
 }
 
 export interface CalcResult {
@@ -58,7 +70,9 @@ export interface RootQueryResponse {
 }
 
 export interface SettingsSnapshot {
+  language: LanguagePref | string;
   theme: 'system' | 'dark' | 'light' | string;
+  layout_size: LayoutSize | string;
   interface_font: string;
   text_font: string;
   hotkey: string;
@@ -69,7 +83,9 @@ export interface SettingsSnapshot {
 }
 
 export interface SettingsPatch {
+  language?: LanguagePref | string;
   theme?: string;
+  layout_size?: LayoutSize | string;
   interface_font?: string;
   text_font?: string;
   hotkey?: string;
@@ -196,6 +212,7 @@ export type ExecuteResponse =
   | { kind: 'enter_split_inspector'; source: string; title: string }
   | { kind: 'enter_inline_slots'; item_id: string; title: string; slots: string[] }
   | { kind: 'enter_settings' }
+  | { kind: 'enter_onboarding' }
   | { kind: 'enter_stats' }
   | { kind: 'enter_uninstall'; app_id: string | null }
   | {
@@ -256,7 +273,9 @@ export interface SecondaryAction {
 }
 
 export interface WakePayload {
+  language: LanguagePref | string;
   theme: string;
+  layout_size: LayoutSize | string;
   interface_font: string;
   text_font: string;
   clipboard_enter_action: 'paste' | 'copy' | string;
@@ -280,7 +299,15 @@ export type StreamEvent =
   | { type: 'error'; run_id: string; message: string; status_code: number | null; exit_code: number | null }
   | { type: 'cancelled'; run_id: string };
 
-export type ViewMode = 'root' | 'split' | 'canvas' | 'slots' | 'settings' | 'stats' | 'uninstall';
+export type ViewMode =
+  | 'root'
+  | 'split'
+  | 'canvas'
+  | 'slots'
+  | 'settings'
+  | 'onboarding'
+  | 'stats'
+  | 'uninstall';
 
 export type UpdatePhase =
   | 'idle'

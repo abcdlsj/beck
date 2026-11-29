@@ -1,13 +1,47 @@
 use anyhow::Result;
 
-/// Panel width locked at 680px per DESIGN.md Section 5.2.
-pub const PANEL_WIDTH: f64 = 680.0;
-/// Minimum panel height locked at 300px so secondary ⌘K action popovers never clip.
-pub const PANEL_MIN_HEIGHT: f64 = 300.0;
-/// Maximum panel height locked at 440px (52 + 358 + 30).
-pub const PANEL_MAX_HEIGHT: f64 = 440.0;
-/// Top edge anchored at 22% of active screen height.
-pub const PANEL_TOP_ANCHOR_RATIO: f64 = 0.22;
+/// Default panel width (760px balanced layout).
+pub const PANEL_WIDTH: f64 = 760.0;
+/// Default minimum panel height (340px so secondary ⌘K action popovers never clip).
+pub const PANEL_MIN_HEIGHT: f64 = 340.0;
+/// Default maximum panel height (504px = 56 + 414 + 34).
+pub const PANEL_MAX_HEIGHT: f64 = 504.0;
+/// Default top edge anchored at 20% of active screen height.
+pub const PANEL_TOP_ANCHOR_RATIO: f64 = 0.20;
+
+/// Unified window + typography preset geometry ("compact" | "default" | "large").
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PanelSizePreset {
+    pub width: f64,
+    pub min_height: f64,
+    pub max_height: f64,
+    pub top_anchor_ratio: f64,
+}
+
+impl PanelSizePreset {
+    pub fn from_layout_size(size: &str) -> Self {
+        match size.trim().to_ascii_lowercase().as_str() {
+            "compact" => Self {
+                width: 680.0,
+                min_height: 300.0,
+                max_height: 440.0,
+                top_anchor_ratio: 0.22,
+            },
+            "large" => Self {
+                width: 860.0,
+                min_height: 384.0,
+                max_height: 576.0,
+                top_anchor_ratio: 0.18,
+            },
+            _ => Self {
+                width: PANEL_WIDTH,
+                min_height: PANEL_MIN_HEIGHT,
+                max_height: PANEL_MAX_HEIGHT,
+                top_anchor_ratio: PANEL_TOP_ANCHOR_RATIO,
+            },
+        }
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -37,6 +71,14 @@ mod mac {
                 PREVIOUS_APP_PID.store(pid, Ordering::SeqCst);
             }
         }
+    }
+
+    pub fn is_beck_frontmost() -> bool {
+        let my_pid = std::process::id() as i32;
+        NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .map(|app| app.processIdentifier() == my_pid)
+            .unwrap_or(false)
     }
 
     pub fn restore_previous_frontmost_app() {
@@ -86,6 +128,15 @@ mod mac {
 
         // Attach native vibrancy behind the WebView with 12px continuous corner mask
         if let Some(content_view) = win.contentView() {
+            content_view.setWantsLayer(true);
+            let _: () = unsafe {
+                let cv_layer: *mut AnyObject = msg_send![&*content_view, layer];
+                if !cv_layer.is_null() {
+                    let clear = NSColor::clearColor();
+                    let cg_clear: *mut c_void = msg_send![&*clear, CGColor];
+                    let _: () = msg_send![cv_layer, setBackgroundColor: cg_clear];
+                }
+            };
             let mtm = unsafe { MainThreadMarker::new_unchecked() };
             let bounds = content_view.bounds();
             let effect_view = NSVisualEffectView::initWithFrame(mtm.alloc(), bounds);
@@ -275,18 +326,24 @@ mod mac {
         }
     }
 
-    /// Anchors panel top edge at 22% of the active/cursor screen height, horizontally centered.
-    /// Growing or shrinking `height` ONLY moves the bottom edge; top edge stays locked!
+    /// Anchors panel top edge at the preset ratio of the active/cursor screen height,
+    /// horizontally centered on integer screen coordinates to prevent WebView subpixel blur.
+    /// Growing or shrinking `height` ONLY moves the bottom edge; top edge stays locked.
     ///
     /// # Safety
     /// Must be called on the main thread with a valid `NSWindow*`.
-    pub unsafe fn reposition_panel_top_22_percent(ns_window_ptr: *mut c_void, height: f64) {
+    pub unsafe fn reposition_panel_for_preset(
+        ns_window_ptr: *mut c_void,
+        preset: PanelSizePreset,
+        height: f64,
+    ) {
         if ns_window_ptr.is_null() {
             return;
         }
         let mtm = unsafe { MainThreadMarker::new_unchecked() };
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
-        let clamped_h = height.clamp(PANEL_MIN_HEIGHT, PANEL_MAX_HEIGHT);
+        let clamped_h = height.clamp(preset.min_height, preset.max_height).round();
+        let width = preset.width.round();
 
         let mouse = NSEvent::mouseLocation();
         let screens = NSScreen::screens(mtm);
@@ -306,15 +363,25 @@ mod mac {
         };
 
         let f = screen.frame();
-        let x = f.origin.x + ((f.size.width - PANEL_WIDTH) * 0.5).round();
-        let top_y = f.origin.y + (f.size.height * (1.0 - PANEL_TOP_ANCHOR_RATIO)).round();
-        let origin_y = top_y - clamped_h;
+        let x = (f.origin.x + ((f.size.width - width) * 0.5)).round();
+        let top_y = (f.origin.y + (f.size.height * (1.0 - preset.top_anchor_ratio))).round();
+        let origin_y = (top_y - clamped_h).round();
 
         let rect = NSRect::new(
             NSPoint::new(x, origin_y),
-            NSSize::new(PANEL_WIDTH, clamped_h),
+            NSSize::new(width, clamped_h),
         );
         win.setFrame_display(rect, true);
+    }
+
+    pub unsafe fn reposition_panel_top_22_percent(ns_window_ptr: *mut c_void, height: f64) {
+        unsafe {
+            reposition_panel_for_preset(
+                ns_window_ptr,
+                PanelSizePreset::from_layout_size("default"),
+                height,
+            );
+        }
     }
 
     /// Shows the panel front-most and transfers keyboard focus directly to it (without switching
@@ -332,6 +399,7 @@ mod mac {
         app.activateIgnoringOtherApps(true);
 
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
+        win.setLevel(101);
         win.makeKeyAndOrderFront(None);
         win.orderFrontRegardless();
     }
@@ -355,6 +423,18 @@ mod mac {
 pub fn remember_previous_frontmost_app() {
     #[cfg(target_os = "macos")]
     mac::remember_previous_frontmost_app();
+}
+
+/// Returns true only when Beck itself is currently the active frontmost application.
+pub fn is_beck_frontmost() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::is_beck_frontmost()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
 }
 
 /// # Safety
@@ -389,14 +469,30 @@ pub unsafe fn set_panel_vibrancy_mode(ns_window_ptr: *mut core::ffi::c_void, dar
 
 /// # Safety
 /// `ns_window_ptr` must be a valid `NSWindow*` on the macOS main thread.
-pub unsafe fn reposition_panel_top_22_percent(ns_window_ptr: *mut core::ffi::c_void, height: f64) {
+pub unsafe fn reposition_panel_for_preset(
+    ns_window_ptr: *mut core::ffi::c_void,
+    preset: PanelSizePreset,
+    height: f64,
+) {
     #[cfg(target_os = "macos")]
     unsafe {
-        mac::reposition_panel_top_22_percent(ns_window_ptr, height);
+        mac::reposition_panel_for_preset(ns_window_ptr, preset, height);
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (ns_window_ptr, height);
+        let _ = (ns_window_ptr, preset, height);
+    }
+}
+
+/// # Safety
+/// `ns_window_ptr` must be a valid `NSWindow*` on the macOS main thread.
+pub unsafe fn reposition_panel_top_22_percent(ns_window_ptr: *mut core::ffi::c_void, height: f64) {
+    unsafe {
+        reposition_panel_for_preset(
+            ns_window_ptr,
+            PanelSizePreset::from_layout_size("default"),
+            height,
+        );
     }
 }
 

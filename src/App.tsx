@@ -15,6 +15,7 @@ import {
   onWake,
 } from './lib/tauri';
 import { isImeComposing } from './lib/ui';
+import { setLanguagePref, t } from './lib/i18n';
 import type {
   CalcResult,
   ExecuteResponse,
@@ -27,6 +28,7 @@ import type {
   SplitPreviewResponse,
   SyncConfigPatch,
   SyncStatusSnapshot,
+  SystemPermissionsStatus,
   UninstallAppRow,
   UninstallPlan,
   UsageStatsReport,
@@ -39,17 +41,22 @@ import { StreamCanvas } from './components/StreamCanvas';
 import { ActionPopover } from './components/ActionPopover';
 import { FooterBar } from './components/FooterBar';
 import { SettingsView } from './components/SettingsView';
+import { ONBOARDING_STEP_COUNT, OnboardingView } from './components/OnboardingView';
 import { StatsView } from './components/StatsView';
 import { UninstallView } from './components/UninstallView';
 import { useAutoUpdate } from './state/useAutoUpdate';
 
-const HEADER_H = 52;
-const FOOTER_H = 30;
-const ROW_H = 40;
-const CALC_H = 72;
-const MAX_STAGE_H = 358;
-const MIN_PANEL_H = 300;
+const LAYOUT_METRICS = {
+  compact: { header: 52, footer: 30, row: 40, calc: 72, maxStage: 358, minPanel: 300 },
+  default: { header: 56, footer: 34, row: 44, calc: 80, maxStage: 414, minPanel: 340 },
+  large: { header: 62, footer: 38, row: 50, calc: 88, maxStage: 476, minPanel: 384 },
+} as const;
 const CMD_HOLD_DELAY_MS = 150;
+
+function normalizeLayoutSize(size: string | undefined | null): 'compact' | 'default' | 'large' {
+  if (size === 'compact' || size === 'large') return size;
+  return 'default';
+}
 
 export default function App() {
   const [mode, setMode] = createSignal<ViewMode>('root');
@@ -103,9 +110,11 @@ export default function App() {
 
   // Inline settings state
   const [settings, setSettings] = createSignal<SettingsSnapshot>({
+    language: 'system',
     theme: 'system',
-    interface_font: 'Avenir Next',
-    text_font: 'SF Mono',
+    layout_size: 'default',
+    interface_font: 'SF Pro Text',
+    text_font: 'JetBrains Mono',
     hotkey: 'Option+Space',
     shuangpin_scheme: 'xiaohe',
     retention_days: 30,
@@ -113,6 +122,12 @@ export default function App() {
     config_path: '~/.config/beck/config.toml',
   });
   const [syncStatus, setSyncStatus] = createSignal<SyncStatusSnapshot | null>(null);
+  const [permissions, setPermissions] = createSignal<SystemPermissionsStatus>({
+    accessibility_trusted: false,
+    event_tap_active: false,
+  });
+  const [onboardingStep, setOnboardingStep] = createSignal(0);
+  const [onboardingCompleted, setOnboardingCompleted] = createSignal(true);
   const [recordingHotkey, setRecordingHotkey] = createSignal(false);
 
   // Local Stats & Wrapped view state
@@ -145,7 +160,7 @@ export default function App() {
   let cmdHoldTimer: number | undefined;
   let wakeAnimTimer: number | undefined;
   let streamStartTs = 0;
-  let lastResizedHeight = -1;
+  let lastResizedKey = '';
 
   let headerInputEl: HTMLInputElement | undefined;
   let previewScrollEl: HTMLDivElement | undefined;
@@ -198,40 +213,76 @@ export default function App() {
     void api.setPanelTheme(dark);
   };
 
+  const applyLayoutSize = (size: string | undefined | null) => {
+    const norm = normalizeLayoutSize(size);
+    document.documentElement.dataset.layout = norm;
+  };
+
   const applyFonts = (interfaceFont: string, textFont: string) => {
     const quote = (f: string) =>
       f.startsWith('-') || f.includes(',') ? f : `"${f.replace(/"/g, '')}"`;
-    const uiStack = `${quote(interfaceFont || 'Avenir Next')}, "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif`;
-    const textStack = `${quote(textFont || 'SF Mono')}, "PingFang SC", ui-monospace, Menlo, monospace`;
+    const uiRaw = (interfaceFont || 'SF Pro Text').trim();
+    const uiLower = uiRaw.toLowerCase();
+    // macOS WKWebView only exposes Apple SF Pro via `-apple-system` / `system-ui` (not quoted "SF Pro Text")
+    const uiStack =
+      uiLower === 'sf pro text' ||
+      uiLower === 'sf pro' ||
+      uiLower === '-apple-system' ||
+      uiLower === 'system-ui'
+        ? '-apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif'
+        : `${quote(uiRaw)}, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
+
+    const textRaw = (textFont || 'JetBrains Mono').trim();
+    const textLower = textRaw.toLowerCase();
+    const jbStack =
+      '"JetBrains Mono", "JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "JetBrainsMonoNL Nerd Font"';
+    const textStack =
+      textLower === 'jetbrains mono' || textLower === 'jetbrainsmono'
+        ? `${jbStack}, ui-monospace, Menlo, "PingFang SC", monospace`
+        : textLower === 'sf mono' || textLower === 'ui-monospace'
+          ? `ui-monospace, "SF Mono", Menlo, "PingFang SC", monospace`
+          : `${quote(textRaw)}, ${jbStack}, ui-monospace, Menlo, "PingFang SC", monospace`;
+    const monoStack =
+      textLower === 'jetbrains mono' || textLower === 'jetbrainsmono'
+        ? `${jbStack}, ui-monospace, Menlo, monospace`
+        : textLower === 'sf mono' || textLower === 'ui-monospace'
+          ? `ui-monospace, "SF Mono", Menlo, monospace`
+          : `${quote(textRaw)}, ${jbStack}, ui-monospace, Menlo, monospace`;
+
     document.documentElement.style.setProperty('--font-ui', uiStack);
     document.documentElement.style.setProperty('--font-text', textStack);
+    document.documentElement.style.setProperty('--font-mono', monoStack);
   };
 
-  // Compute exact dynamic panel height anchored from top 22% (Section 5.2)
+  // Compute exact dynamic panel height anchored from top preset ratio
   const desiredHeight = createMemo(() => {
+    const metrics = LAYOUT_METRICS[normalizeLayoutSize(settings().layout_size)];
     if (
       mode() === 'split' ||
       mode() === 'canvas' ||
       mode() === 'settings' ||
+      mode() === 'onboarding' ||
       mode() === 'stats' ||
       mode() === 'uninstall'
     ) {
-      return HEADER_H + MAX_STAGE_H + FOOTER_H;
+      return metrics.header + metrics.maxStage + metrics.footer;
     }
     const rows =
       rootItems().length > 0
         ? Math.min(rootItems().length, 8)
         : fallbackRows().length;
-    const calcH = calc() ? CALC_H : 0;
-    const stageH = Math.min(MAX_STAGE_H, 12 + calcH + rows * ROW_H);
-    const minH = popoverOpen() ? Math.max(MIN_PANEL_H, 320) : MIN_PANEL_H;
-    return Math.max(minH, HEADER_H + stageH + FOOTER_H);
+    const calcH = calc() ? metrics.calc : 0;
+    const stageH = Math.min(metrics.maxStage, 12 + calcH + rows * metrics.row);
+    const minH = popoverOpen() ? Math.max(metrics.minPanel, 320) : metrics.minPanel;
+    return Math.max(minH, metrics.header + stageH + metrics.footer);
   });
 
   createEffect(() => {
+    const layout = normalizeLayoutSize(settings().layout_size);
     const h = desiredHeight();
-    if (h === lastResizedHeight) return;
-    lastResizedHeight = h;
+    const key = `${layout}:${h}`;
+    if (key === lastResizedKey) return;
+    lastResizedKey = key;
     void api.panelResize(h);
   });
 
@@ -343,6 +394,9 @@ export default function App() {
         break;
       case 'enter_settings':
         void openSettingsView();
+        break;
+      case 'enter_onboarding':
+        void openOnboardingView(0);
         break;
       case 'enter_stats':
         void openStatsView(new Date().getFullYear());
@@ -619,7 +673,7 @@ export default function App() {
   const handleExportStats = async () => {
     try {
       const path = await api.exportUsageStats(statsYear());
-      showFeedback(`Exported JSON & copied path: ${path.split('/').pop()}`);
+      showFeedback(t().feedback.exportedStats(path.split('/').pop() ?? path));
     } catch (err) {
       showFeedback(String(err), true);
     }
@@ -634,11 +688,85 @@ export default function App() {
     }
   };
 
+  const refreshPermissionsStatus = async () => {
+    try {
+      const st = await api.getPermissionsStatus();
+      setPermissions(st);
+    } catch {
+      // keep current state
+    }
+  };
+
+  const handleRequestAccessibility = async () => {
+    try {
+      const st = await api.requestAccessibilityPermission();
+      setPermissions(st);
+      if (st.accessibility_trusted) {
+        showFeedback(t().feedback.accessibilityAlreadyGranted);
+      } else {
+        showFeedback(t().feedback.accessibilityEnableHint);
+      }
+    } catch (err) {
+      showFeedback(String(err), true);
+    }
+  };
+
+  const handleOpenAccessibilitySettings = async () => {
+    try {
+      await api.openAccessibilitySettings();
+    } catch (err) {
+      showFeedback(String(err), true);
+    }
+  };
+
+  const handleOpenKeyboardShortcuts = async () => {
+    try {
+      await api.openKeyboardShortcutsSettings();
+    } catch (err) {
+      showFeedback(String(err), true);
+    }
+  };
+
+  const openOnboardingView = async (initialStep = 0) => {
+    try {
+      const [snap, perms] = await Promise.all([
+        api.getSettings(),
+        api.getPermissionsStatus(),
+      ]);
+      setSettings(snap);
+      setPermissions(perms);
+    } catch {
+      // keep current state
+    }
+    setSavedRootQuery(rootQuery());
+    setPopoverOpen(false);
+    setOnboardingStep(Math.max(0, Math.min(ONBOARDING_STEP_COUNT - 1, initialStep)));
+    setMode('onboarding');
+  };
+
+  const finishOnboarding = async () => {
+    if (!onboardingCompleted()) {
+      setOnboardingCompleted(true);
+      try {
+        await api.completeOnboarding();
+      } catch {
+        // non-fatal
+      }
+    }
+    exitSubViewToRoot();
+    showFeedback(t().feedback.onboardingReady);
+  };
+
   const openSettingsView = async () => {
     try {
-      const [snap, sync] = await Promise.all([api.getSettings(), api.getSyncStatus()]);
+      const [snap, sync, perms] = await Promise.all([
+        api.getSettings(),
+        api.getSyncStatus(),
+        api.getPermissionsStatus(),
+      ]);
       setSettings(snap);
       setSyncStatus(sync);
+      setPermissions(perms);
     } catch {
       // keep current state
     }
@@ -651,7 +779,7 @@ export default function App() {
     try {
       const next = await api.updateSyncConfig(patch);
       setSyncStatus(next);
-      showFeedback('Sync settings saved');
+      showFeedback(t().feedback.syncSaved);
     } catch (err) {
       showFeedback(String(err), true);
     }
@@ -691,25 +819,44 @@ export default function App() {
     try {
       const next = await api.updateSettings(patch);
       setSettings(next);
-      if (patch.theme) {
+      if (patch.language) {
+        setLanguagePref(next.language);
+        const label =
+          t().settings.languageOptions.find((o) => o.value === next.language)?.label ??
+          next.language;
+        showFeedback(t().feedback.languageUpdated(label));
+      } else if (patch.theme) {
         applyTheme(next.theme);
-        showFeedback(`Appearance: ${next.theme}`);
+        const label =
+          t().settings.themeOptions.find((o) => o.value === next.theme)?.label ?? next.theme;
+        showFeedback(t().feedback.appearanceUpdated(label));
+      } else if (patch.layout_size) {
+        applyLayoutSize(next.layout_size);
+        const label =
+          t().settings.layoutSizeOptions.find((o) => o.value === next.layout_size)?.label ??
+          next.layout_size;
+        showFeedback(t().feedback.layoutSizeUpdated(label));
       } else if (patch.interface_font) {
         applyFonts(next.interface_font, next.text_font);
-        showFeedback(`Interface font: ${next.interface_font}`);
+        showFeedback(t().feedback.uiFontUpdated(next.interface_font));
       } else if (patch.text_font) {
         applyFonts(next.interface_font, next.text_font);
-        showFeedback(`Text font: ${next.text_font}`);
+        showFeedback(t().feedback.textFontUpdated(next.text_font));
       } else if (patch.hotkey) {
-        showFeedback(`Hotkey updated: ${next.hotkey}`);
+        showFeedback(t().feedback.hotkeyUpdated(next.hotkey));
       } else if (patch.shuangpin_scheme) {
-        showFeedback(`Shuangpin: ${next.shuangpin_scheme}`);
+        const label =
+          t().settings.shuangpinOptions.find((o) => o.value === next.shuangpin_scheme)?.label ??
+          next.shuangpin_scheme;
+        showFeedback(t().feedback.shuangpinUpdated(label));
       } else if (patch.retention_days) {
-        showFeedback(`Retention: ${next.retention_days}d`);
+        showFeedback(t().feedback.retentionUpdated(next.retention_days));
       } else if (patch.clipboard_enter_action) {
-        showFeedback(
-          `Clipboard ↵: ${next.clipboard_enter_action === 'paste' ? 'Paste' : 'Copy'}`,
-        );
+        const label =
+          next.clipboard_enter_action === 'paste'
+            ? t().settings.clipEnterOptions[1].label
+            : t().settings.clipEnterOptions[0].label;
+        showFeedback(t().feedback.clipEnterUpdated(label));
       }
     } catch (err) {
       showFeedback(String(err), true);
@@ -741,16 +888,20 @@ export default function App() {
       await api.cancelActiveStream();
       setCanvasStreaming(false);
       window.clearInterval(elapsedInterval);
-      showFeedback('Stream cancelled');
+      showFeedback(t().feedback.streamCancelled);
       return;
     }
     // 2b. Armed destructive Trash confirmation in Uninstall -> disarm safely first
     if (mode() === 'uninstall' && uninstConfirmArmed()) {
       setUninstConfirmArmed(false);
-      showFeedback('Trash confirmation cancelled');
+      showFeedback(t().feedback.trashCancelled);
       return;
     }
-    // 3. In sub-view (split / canvas / slots / settings / stats / uninstall) -> return to root preserving prior query
+    // 3. In sub-view (split / canvas / slots / settings / onboarding / stats / uninstall) -> return to root preserving prior query
+    if (mode() === 'onboarding') {
+      await finishOnboarding();
+      return;
+    }
     if (mode() !== 'root') {
       exitSubViewToRoot();
       return;
@@ -1007,6 +1158,22 @@ export default function App() {
         e.preventDefault();
         void handleUninstallConfirm();
       }
+    } else if (mode() === 'onboarding') {
+      const lastStep = ONBOARDING_STEP_COUNT - 1;
+      if (e.key === 'ArrowRight' || (e.key === 'Tab' && !e.shiftKey)) {
+        e.preventDefault();
+        setOnboardingStep((s) => Math.min(lastStep, s + 1));
+      } else if (e.key === 'ArrowLeft' || (e.key === 'Tab' && e.shiftKey)) {
+        e.preventDefault();
+        setOnboardingStep((s) => Math.max(0, s - 1));
+      } else if (e.key === 'Enter' && !e.metaKey) {
+        e.preventDefault();
+        if (onboardingStep() < lastStep) {
+          setOnboardingStep((s) => s + 1);
+        } else {
+          void finishOnboarding();
+        }
+      }
     }
   };
 
@@ -1020,10 +1187,13 @@ export default function App() {
     // Hard anti-WebView lock: disable browser default context menu
     const preventContext = (e: MouseEvent) => e.preventDefault();
     const focusInputNow = () => {
+      if (mode() === 'onboarding' || mode() === 'settings') {
+        void refreshPermissionsStatus();
+      }
       if (popoverOpen()) return;
       if (mode() === 'slots') {
         setSlotFocusTick((t) => t + 1);
-      } else if (mode() !== 'settings' && mode() !== 'stats') {
+      } else if (mode() !== 'settings' && mode() !== 'stats' && mode() !== 'onboarding') {
         headerInputEl?.focus();
       }
     };
@@ -1041,12 +1211,16 @@ export default function App() {
     mediaQuery.addEventListener('change', onThemeMedia);
 
     const unWake = await onWake((payload) => {
+      setLanguagePref(payload.language);
       themePref = payload.theme;
       applyTheme(payload.theme);
+      applyLayoutSize(payload.layout_size);
       applyFonts(payload.interface_font, payload.text_font);
       setSettings((prev) => ({
         ...prev,
+        language: payload.language,
         theme: payload.theme,
+        layout_size: payload.layout_size,
         interface_font: payload.interface_font,
         text_font: payload.text_font,
         clipboard_enter_action: payload.clipboard_enter_action,
@@ -1057,9 +1231,13 @@ export default function App() {
       triggerWakeAnim();
 
       // Preserve the exact active window/view when beck was dismissed by clicking another app
-      if (payload.preserve_state) {
+      // or while the user is walking through Onboarding (e.g. returning from System Settings).
+      if (payload.preserve_state || mode() === 'onboarding') {
+        if (mode() === 'onboarding' || mode() === 'settings') {
+          void refreshPermissionsStatus();
+        }
         const h = desiredHeight();
-        lastResizedHeight = h;
+        lastResizedKey = `${normalizeLayoutSize(payload.layout_size)}:${h}`;
         void api.panelResize(h);
         void api.panelReadyFlush().then((extra) => {
           const typed = `${payload.prebuffered}${extra}`;
@@ -1072,7 +1250,7 @@ export default function App() {
             if (popoverOpen()) return;
             if (mode() === 'slots') {
               setSlotFocusTick((t) => t + 1);
-            } else if (mode() !== 'settings' && mode() !== 'stats') {
+            } else if (mode() !== 'settings' && mode() !== 'stats' && mode() !== 'onboarding') {
               headerInputEl?.focus();
             }
           };
@@ -1173,20 +1351,27 @@ export default function App() {
         api.getBootstrapState(),
         api.updaterTakeHandoff().catch(() => null),
       ]);
+      setLanguagePref(boot.language);
       themePref = boot.theme;
       applyTheme(boot.theme);
+      applyLayoutSize(boot.layout_size);
       applyFonts(boot.interface_font, boot.text_font);
       setSettings((prev) => ({
         ...prev,
+        language: boot.language,
         theme: boot.theme,
+        layout_size: boot.layout_size,
         interface_font: boot.interface_font,
         text_font: boot.text_font,
         hotkey: boot.hotkey,
+        shuangpin_scheme: boot.shuangpin_scheme,
         clipboard_enter_action: boot.clipboard_enter_action,
         config_path: boot.config_path,
       }));
+      setOnboardingCompleted(boot.onboarding_completed);
       setFrontmostApp(boot.frontmost_app);
       setSelectionChars(boot.selection_chars);
+      void refreshPermissionsStatus();
 
       if (handoff) {
         const st = handoff.app_state ?? {};
@@ -1203,6 +1388,8 @@ export default function App() {
         const restoredMode = st.mode;
         if (restoredMode === 'settings') {
           await openSettingsView();
+        } else if (restoredMode === 'onboarding') {
+          await openOnboardingView(0);
         } else if (restoredMode === 'stats') {
           await openStatsView(new Date().getFullYear());
         } else if (restoredMode === 'uninstall') {
@@ -1223,11 +1410,16 @@ export default function App() {
           setMode('split');
           await runSplitQuery(st.split_source, splitQ);
         }
-        showFeedback(`Updated to v${handoff.to_version}`);
+        showFeedback(t().feedback.updatedTo(handoff.to_version));
       } else {
         await runRootQuery('');
+        if (!boot.onboarding_completed) {
+          await openOnboardingView(0);
+        }
       }
-      queueMicrotask(() => headerInputEl?.focus());
+      if (mode() === 'root') {
+        queueMicrotask(() => headerInputEl?.focus());
+      }
     } catch {
       // Allow preview rendering in standalone Vite mode
     } finally {
@@ -1260,15 +1452,18 @@ export default function App() {
   // Footer dynamic hints strictly matching real keybindings (Section 6.1)
   const footerInfo = createMemo(() => {
     const m = mode();
+    const d = t();
+    const f = d.root.footer;
+    const c = d.common;
     if (m === 'split') {
       const count = splitItems().length;
       const isClip = splitSource() === 'clipboard';
       const clipCopy = settings().clipboard_enter_action !== 'paste';
       return {
-        summary: `${count} ${count === 1 ? 'item' : 'items'}`,
-        primary: count > 0 ? (isClip ? (clipCopy ? 'Copy' : 'Paste') : 'Insert') : 'Back',
+        summary: d.root.itemsCount(count),
+        primary: count > 0 ? (isClip ? (clipCopy ? c.copy : c.paste) : f.insert) : c.back,
         primaryKeycap: count > 0 ? '↵' : '⎋',
-        secondary: count > 0 && !isClip ? 'Copy Only' : null,
+        secondary: count > 0 && !isClip ? f.copyOnly : null,
         secondaryKeycap: '⌘↵',
         danger: false,
       };
@@ -1276,11 +1471,11 @@ export default function App() {
     if (m === 'canvas') {
       const chars = canvasContent().length;
       const secs = (canvasElapsedMs() / 1000).toFixed(1);
-      const summary = `${canvasProvider()} · ${chars} chars · ${secs}s`;
+      const summary = d.stream.charsSummary(canvasProvider(), chars, secs);
       if (canvasStreaming()) {
         return {
           summary,
-          primary: 'Stop',
+          primary: c.stop,
           primaryKeycap: '⎋',
           secondary: null,
           secondaryKeycap: '⌘↵',
@@ -1290,36 +1485,49 @@ export default function App() {
       if (canvasFollowup().trim().length > 0) {
         return {
           summary,
-          primary: 'Send',
+          primary: f.send,
           primaryKeycap: '↵',
-          secondary: canvasContent().length > 0 ? 'Replace Selection' : null,
+          secondary: canvasContent().length > 0 ? f.replaceSelection : null,
           secondaryKeycap: '⌘↵',
           danger: false,
         };
       }
       return {
         summary,
-        primary: canvasContent().length > 0 ? 'Copy' : 'Back',
+        primary: canvasContent().length > 0 ? c.copy : c.back,
         primaryKeycap: canvasContent().length > 0 ? '↵' : '⎋',
-        secondary: canvasContent().length > 0 ? 'Replace Selection' : null,
+        secondary: canvasContent().length > 0 ? f.replaceSelection : null,
         secondaryKeycap: '⌘↵',
         danger: false,
       };
     }
     if (m === 'settings') {
       return {
-        summary: `⌘, or ⎋ to return`,
-        primary: 'Back',
+        summary: f.settingsHint,
+        primary: c.back,
         primaryKeycap: '⎋',
         secondary: null,
         secondaryKeycap: '⌘↵',
         danger: false,
       };
     }
+    if (m === 'onboarding') {
+      const step = onboardingStep();
+      const total = ONBOARDING_STEP_COUNT;
+      const isLast = step >= total - 1;
+      return {
+        summary: f.onboardingSummary(step + 1, total),
+        primary: isLast ? f.startUsingBeck : c.continue,
+        primaryKeycap: '↵',
+        secondary: step > 0 ? c.previous : c.skip,
+        secondaryKeycap: step > 0 ? '←' : '⎋',
+        danger: false,
+      };
+    }
     if (m === 'stats') {
       return {
-        summary: `Stored locally in state.db`,
-        primary: 'Back',
+        summary: f.statsHint,
+        primary: c.back,
         primaryKeycap: '⎋',
         secondary: null,
         secondaryKeycap: '⌘↵',
@@ -1333,13 +1541,13 @@ export default function App() {
         !plan.is_protected &&
         plan.items.some((i) => !!uninstChecked()[i.path]);
       return {
-        summary: `${uninstApps().length} apps · Trash is reversible`,
-        primary: uninstConfirmArmed() ? 'Cancel' : 'Back',
+        summary: f.uninstallHint(uninstApps().length),
+        primary: uninstConfirmArmed() ? c.cancel : c.back,
         primaryKeycap: '⎋',
         secondary: canTrash
           ? uninstConfirmArmed()
-            ? 'Confirm Trash'
-            : 'Move to Trash'
+            ? f.confirmTrash
+            : f.moveToTrash
           : null,
         secondaryKeycap: '⌘↵',
         danger: true,
@@ -1347,10 +1555,10 @@ export default function App() {
     }
     if (m === 'slots') {
       return {
-        summary: `⇥ next · ⌫ cancel`,
-        primary: 'Run',
+        summary: f.slotsHint,
+        primary: c.run,
         primaryKeycap: '↵',
-        secondary: 'Copy',
+        secondary: c.copy,
         secondaryKeycap: '⌘↵',
         danger: false,
       };
@@ -1359,15 +1567,15 @@ export default function App() {
     // Root mode
     const ctxText = frontmostApp()
       ? selectionChars() > 0
-        ? `${frontmostApp()} · ${selectionChars()} chars selected`
+        ? d.root.charsSelected(frontmostApp()!, selectionChars())
         : `${frontmostApp()}`
       : 'beck';
     if (calc() && rootIdx() === 0) {
       return {
         summary: ctxText,
-        primary: 'Copy Result',
+        primary: f.copyResult,
         primaryKeycap: '↵',
-        secondary: 'Inject',
+        secondary: f.inject,
         secondaryKeycap: '⌘↵',
         danger: false,
       };
@@ -1375,8 +1583,8 @@ export default function App() {
     if (isPortMode()) {
       const count = rootItems().length;
       return {
-        summary: `${count} listening ${count === 1 ? 'port' : 'ports'}`,
-        primary: count > 0 ? 'SIGTERM' : 'Clear',
+        summary: d.root.portsCount(count),
+        primary: count > 0 ? 'SIGTERM' : c.clear,
         primaryKeycap: count > 0 ? '↵' : '⎋',
         secondary: count > 0 ? 'SIGKILL' : null,
         secondaryKeycap: '⌘↵',
@@ -1389,16 +1597,16 @@ export default function App() {
         case 'app':
           return {
             summary: ctxText,
-            primary: 'Open',
+            primary: f.open,
             primaryKeycap: '↵',
-            secondary: 'Reveal',
+            secondary: f.reveal,
             secondaryKeycap: '⌘↵',
             danger: false,
           };
         case 'window':
           return {
             summary: ctxText,
-            primary: 'Tile',
+            primary: f.tile,
             primaryKeycap: '↵',
             secondary: null,
             secondaryKeycap: '⌘↵',
@@ -1408,7 +1616,7 @@ export default function App() {
           if (sel.id === 'builtin:snippets') {
             return {
               summary: ctxText,
-              primary: 'Open',
+              primary: f.open,
               primaryKeycap: '↵',
               secondary: null,
               secondaryKeycap: '⌘↵',
@@ -1417,25 +1625,25 @@ export default function App() {
           }
           return {
             summary: ctxText,
-            primary: sel.arg_slots.length > 0 ? 'Fill Args' : 'Insert',
+            primary: sel.arg_slots.length > 0 ? f.fillArgs : f.insert,
             primaryKeycap: '↵',
-            secondary: sel.arg_slots.length > 0 ? null : 'Copy',
+            secondary: sel.arg_slots.length > 0 ? null : c.copy,
             secondaryKeycap: '⌘↵',
             danger: false,
           };
         case 'quicklink':
           return {
             summary: ctxText,
-            primary: sel.arg_slots.length > 0 ? 'Fill Args' : 'Open URL',
+            primary: sel.arg_slots.length > 0 ? f.fillArgs : f.openUrl,
             primaryKeycap: '↵',
-            secondary: sel.arg_slots.length > 0 ? null : 'Copy URL',
+            secondary: sel.arg_slots.length > 0 ? null : f.copyUrl,
             secondaryKeycap: '⌘↵',
             danger: false,
           };
         case 'clipboard':
           return {
             summary: ctxText,
-            primary: 'Open',
+            primary: f.open,
             primaryKeycap: '↵',
             secondary: null,
             secondaryKeycap: '⌘↵',
@@ -1444,7 +1652,7 @@ export default function App() {
         default:
           return {
             summary: ctxText,
-            primary: 'Run',
+            primary: f.run,
             primaryKeycap: '↵',
             secondary: null,
             secondaryKeycap: '⌘↵',
@@ -1456,7 +1664,7 @@ export default function App() {
     if (fb) {
       return {
         summary: ctxText,
-        primary: fb.kind === 'web' ? 'Search Web' : 'Ask AI',
+        primary: f.run,
         primaryKeycap: '↵',
         secondary: null,
         secondaryKeycap: '⌘↵',
@@ -1475,6 +1683,14 @@ export default function App() {
 
   const handleFooterPrimary = () => {
     const m = mode();
+    if (m === 'onboarding') {
+      if (onboardingStep() < ONBOARDING_STEP_COUNT - 1) {
+        setOnboardingStep((s) => s + 1);
+      } else {
+        void finishOnboarding();
+      }
+      return;
+    }
     if (m === 'settings' || m === 'stats') {
       exitSubViewToRoot();
       return;
@@ -1518,7 +1734,13 @@ export default function App() {
 
   const handleFooterSecondary = () => {
     const m = mode();
-    if (m === 'uninstall') {
+    if (m === 'onboarding') {
+      if (onboardingStep() > 0) {
+        setOnboardingStep((s) => s - 1);
+      } else {
+        void finishOnboarding();
+      }
+    } else if (m === 'uninstall') {
       void handleUninstallConfirm();
     } else if (m === 'canvas' && !canvasStreaming() && canvasContent().length > 0) {
       void api.streamFinishAction(canvasContent(), true);
@@ -1564,7 +1786,15 @@ export default function App() {
           }
         }}
         onBack={() => void handleEsc()}
-        splitTitle={splitTitle()}
+        onboardingStep={onboardingStep()}
+        onOnboardingStepChange={setOnboardingStep}
+        splitTitle={
+          splitSource() === 'clipboard'
+            ? t().split.clipboardTitle
+            : splitSource() === 'snippets'
+              ? t().split.snippetsTitle
+              : splitTitle()
+        }
         canvasBadge={canvasBadge()}
         isStreaming={canvasStreaming()}
         waitingFirstToken={canvasStreaming() && !canvasFirstToken()}
@@ -1625,6 +1855,7 @@ export default function App() {
           <SettingsView
             settings={settings()}
             syncStatus={syncStatus()}
+            permissions={permissions()}
             updateStatus={updater.status()}
             onUpdate={(patch) => void handleSettingsUpdate(patch)}
             onUpdateSync={(patch) => void handleSyncConfigUpdate(patch)}
@@ -1635,11 +1866,28 @@ export default function App() {
             onCopyConfigPath={() => {
               void api
                 .copyTextSilent(settings().config_path)
-                .then(() => showFeedback('Copied config path'))
+                .then(() => showFeedback(t().feedback.copiedConfigPath))
                 .catch((err) => showFeedback(String(err), true));
             }}
+            onRequestAccessibility={() => void handleRequestAccessibility()}
+            onOpenAccessibilitySettings={() => void handleOpenAccessibilitySettings()}
+            onOpenOnboarding={() => void openOnboardingView(0)}
             onCheckUpdates={() => void updater.checkNow()}
             onTriggerUpdate={() => void updater.triggerUpdate()}
+            onRecordingChange={setRecordingHotkey}
+          />
+        </Show>
+
+        <Show when={mode() === 'onboarding'}>
+          <OnboardingView
+            step={onboardingStep()}
+            settings={settings()}
+            permissions={permissions()}
+            onUpdateSettings={(patch) => void handleSettingsUpdate(patch)}
+            onRefreshPermissions={() => void refreshPermissionsStatus()}
+            onRequestAccessibility={() => void handleRequestAccessibility()}
+            onOpenAccessibilitySettings={() => void handleOpenAccessibilitySettings()}
+            onOpenKeyboardShortcuts={() => void handleOpenKeyboardShortcuts()}
             onRecordingChange={setRecordingHotkey}
           />
         </Show>

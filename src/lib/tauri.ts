@@ -13,6 +13,7 @@ import type {
   StreamEvent,
   SyncConfigPatch,
   SyncStatusSnapshot,
+  SystemPermissionsStatus,
   UninstallAppRow,
   UninstallPlan,
   UninstallResult,
@@ -122,6 +123,12 @@ export const api = {
     invoke<void>('updater_commit_restart', { appState }),
   updaterTakeHandoff: () => invoke<UpdateHandoffPayload | null>('updater_take_handoff'),
   openExternalUrl: (url: string) => invoke<void>('open_external_url', { url }),
+  getPermissionsStatus: () => invoke<SystemPermissionsStatus>('get_permissions_status'),
+  requestAccessibilityPermission: () =>
+    invoke<SystemPermissionsStatus>('request_accessibility_permission'),
+  openAccessibilitySettings: () => invoke<void>('open_accessibility_settings'),
+  openKeyboardShortcutsSettings: () => invoke<void>('open_keyboard_shortcuts_settings'),
+  completeOnboarding: () => invoke<void>('complete_onboarding'),
 };
 
 export function onUpdaterStatus(cb: (status: UpdateStatus) => void): Promise<UnlistenFn> {

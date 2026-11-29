@@ -2115,6 +2115,18 @@ impl StateDb {
         )?;
         Ok(())
     }
+
+    pub fn is_onboarding_completed(&self) -> bool {
+        self.get_sync_meta("onboarding_completed")
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("1")
+    }
+
+    pub fn mark_onboarding_completed(&self) -> Result<()> {
+        self.set_sync_meta("onboarding_completed", "1")
+    }
 }
 
 fn insert_oplog<T: Serialize>(

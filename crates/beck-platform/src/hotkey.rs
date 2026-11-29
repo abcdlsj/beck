@@ -2,8 +2,17 @@ use crate::event_tap::HotkeySpec;
 use anyhow::{Result, anyhow};
 use std::sync::Arc;
 
+/// Indicates whether macOS Carbon `RegisterEventHotKey` secured exclusive ownership.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CarbonHotkeyMode {
+    /// Registered with `kEventHotKeyExclusive`, preventing non-exclusive registrants from stealing notifications.
+    Exclusive,
+    /// Another process already held a non-exclusive registration; fell back to shared registration.
+    Shared,
+}
+
 /// Native macOS Carbon `RegisterEventHotKey` manager.
-/// Works without requiring Accessibility or Input Monitoring permissions and supports live re-binding.
+/// Runs alongside `CGEventTap` as the Secure Input (password field) and no-Accessibility fallback.
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
@@ -21,6 +30,9 @@ mod mac {
 
     const K_EVENT_CLASS_KEYBOARD: u32 = u32::from_be_bytes(*b"keyb");
     const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
+
+    const K_EVENT_HOT_KEY_NO_OPTIONS: u32 = 0;
+    const K_EVENT_HOT_KEY_EXCLUSIVE: u32 = 1 << 0;
 
     const CMD_KEY: u32 = 1 << 8;
     const SHIFT_KEY: u32 = 1 << 9;
@@ -103,10 +115,12 @@ mod mac {
     }
 
     /// Registers or re-registers the global Carbon hotkey. Must be called on the macOS main thread.
+    /// Attempts exclusive registration (`kEventHotKeyExclusive`) first and falls back to shared mode
+    /// if another process already holds a registration for the same key combination.
     pub fn register_on_main_thread(
         spec: HotkeySpec,
         on_press: Option<Arc<dyn Fn() + Send + Sync>>,
-    ) -> Result<()> {
+    ) -> Result<CarbonHotkeyMode> {
         let mut guard = slot().lock();
         if let Some(cb) = on_press {
             guard.callback = Some(cb);
@@ -158,22 +172,36 @@ mod mac {
                 id: HOTKEY_ID,
             };
             let mut hk_ref: EventHotKeyRef = ptr::null_mut();
-            let status = RegisterEventHotKey(
+            let exclusive_status = RegisterEventHotKey(
                 spec.keycode as u32,
                 mods,
                 hk_id,
                 target,
-                0,
+                K_EVENT_HOT_KEY_EXCLUSIVE,
                 &mut hk_ref,
             );
-            if status != 0 {
+            if exclusive_status == 0 {
+                guard.handle = hk_ref as usize;
+                return Ok(CarbonHotkeyMode::Exclusive);
+            }
+
+            hk_ref = ptr::null_mut();
+            let shared_status = RegisterEventHotKey(
+                spec.keycode as u32,
+                mods,
+                hk_id,
+                target,
+                K_EVENT_HOT_KEY_NO_OPTIONS,
+                &mut hk_ref,
+            );
+            if shared_status != 0 {
                 return Err(anyhow!(
-                    "RegisterEventHotKey failed (OSStatus {status}) — shortcut may be reserved by macOS (e.g. Spotlight)"
+                    "RegisterEventHotKey failed (exclusive={exclusive_status}, shared={shared_status}) — shortcut may be reserved by macOS (e.g. Spotlight)"
                 ));
             }
             guard.handle = hk_ref as usize;
         }
-        Ok(())
+        Ok(CarbonHotkeyMode::Shared)
     }
 }
 
@@ -181,7 +209,7 @@ mod mac {
 pub fn register_global_hotkey_on_main_thread(
     spec_str: &str,
     on_press: Option<Arc<dyn Fn() + Send + Sync>>,
-) -> Result<()> {
+) -> Result<CarbonHotkeyMode> {
     let spec = HotkeySpec::parse(spec_str);
     #[cfg(target_os = "macos")]
     {
@@ -190,6 +218,6 @@ pub fn register_global_hotkey_on_main_thread(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (spec, on_press);
-        Ok(())
+        Ok(CarbonHotkeyMode::Exclusive)
     }
 }

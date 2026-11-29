@@ -1,5 +1,6 @@
 import { Show } from 'solid-js';
 import type { UpdateStatus } from '../types/ipc';
+import { t } from '../lib/i18n';
 
 interface UpdatePillProps {
   status: UpdateStatus;
@@ -38,43 +39,42 @@ export function UpdatePill(props: UpdatePillProps) {
   const presentation = () => {
     const s = props.status;
     const versionLabel = s.latest ?? '';
+    const dict = t().updatePill;
     switch (s.state) {
       case 'downloading': {
         const pct = Math.max(0, Math.min(99, s.progress || 0));
         return {
           label: `↓ ${pct}%`,
-          title: `Downloading v${versionLabel} (${pct}%)`,
+          title: dict.downloading(versionLabel, pct),
         };
       }
       case 'verifying':
         return {
           label: '↓ 99%',
-          title: `Verifying signature for v${versionLabel}…`,
+          title: dict.verifying(versionLabel),
         };
       case 'ready_to_restart':
         return {
           label: `↻ ${versionLabel}`,
-          title: `v${versionLabel} ready — click to save & restart cleanly`,
+          title: dict.ready(versionLabel),
         };
       case 'flushing':
       case 'installing':
         return {
           label: '↻ …',
-          title: `Saving state & restarting into v${versionLabel}…`,
+          title: dict.installing(versionLabel),
         };
       case 'error':
         return {
           label: `↑ ${versionLabel} !`,
-          title: s.error
-            ? `Update failed: ${s.error} — click to retry`
-            : 'Update failed — click to retry',
+          title: dict.error(s.error),
         };
       default:
         return {
           label: `↑ ${versionLabel}`,
           title: s.can_apply
-            ? `Update to v${versionLabel} — click to download & restart`
-            : `v${versionLabel} available — click to open GitHub release`,
+            ? dict.availableApply(versionLabel)
+            : dict.availableWeb(versionLabel),
         };
     }
   };

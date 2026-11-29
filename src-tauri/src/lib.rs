@@ -9,7 +9,7 @@ use beck_core::template::render_template;
 use state::{
     BeckDaemon, BootstrapState, ExecuteResponse, RootQueryResponse, SettingsPatch,
     SettingsSnapshot, SplitListItem, SplitPreviewResponse, SyncConfigPatch, SyncStatusSnapshot,
-    UninstallAppRow,
+    SystemPermissionsStatus, UninstallAppRow,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,12 +20,16 @@ fn get_bootstrap_state(daemon: State<'_, Arc<BeckDaemon>>) -> BootstrapState {
     let ws = daemon.workspace.read();
     let ctx = daemon.context.read();
     BootstrapState {
+        language: ws.config.general.normalized_language().to_string(),
         theme: ws.config.general.theme.clone(),
+        layout_size: ws.config.general.normalized_layout_size().to_string(),
         interface_font: ws.config.general.interface_font.clone(),
         text_font: ws.config.general.text_font.clone(),
         hotkey: ws.config.general.hotkey.clone(),
+        shuangpin_scheme: ws.config.general.shuangpin_scheme.clone(),
         clipboard_enter_action: ws.config.clipboard.normalized_enter_action().to_string(),
         config_path: daemon.paths.config_file().to_string_lossy().to_string(),
+        onboarding_completed: daemon.db.is_onboarding_completed(),
         frontmost_app: ctx.frontmost_app_name.clone(),
         has_selection: ctx
             .selected_text
@@ -611,14 +615,16 @@ fn cancel_active_stream(daemon: State<'_, Arc<BeckDaemon>>) -> bool {
 
 #[tauri::command]
 fn panel_resize(app: AppHandle, daemon: State<'_, Arc<BeckDaemon>>, height: f64) {
-    daemon.record_panel_height(height);
+    let preset = daemon.active_panel_preset();
+    let clamped = height.clamp(preset.min_height, preset.max_height);
+    daemon.record_panel_height(clamped);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(win) = handle.get_webview_window("main")
             && let Ok(ns_win) = win.ns_window()
         {
             unsafe {
-                beck_platform::panel::reposition_panel_top_22_percent(ns_win, height);
+                beck_platform::panel::reposition_panel_for_preset(ns_win, preset, clamped);
             }
         }
     });
@@ -836,6 +842,34 @@ fn open_external_url(
     daemon.platform.open_url(&url).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn get_permissions_status(daemon: State<'_, Arc<BeckDaemon>>) -> SystemPermissionsStatus {
+    daemon.get_permissions_status()
+}
+
+#[tauri::command]
+fn request_accessibility_permission(
+    daemon: State<'_, Arc<BeckDaemon>>,
+) -> Result<SystemPermissionsStatus, String> {
+    beck_platform::permissions::request_accessibility_permission().map_err(|e| e.to_string())?;
+    Ok(daemon.get_permissions_status())
+}
+
+#[tauri::command]
+fn open_accessibility_settings() -> Result<(), String> {
+    beck_platform::permissions::open_accessibility_settings().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_keyboard_shortcuts_settings() -> Result<(), String> {
+    beck_platform::permissions::open_keyboard_shortcuts_settings().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn complete_onboarding(daemon: State<'_, Arc<BeckDaemon>>) -> Result<(), String> {
+    daemon.complete_onboarding().map_err(|e| e.to_string())
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -885,6 +919,8 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let dark_default = daemon_setup.workspace.read().config.general.theme != "light";
+            let initial_preset = daemon_setup.active_panel_preset();
+            daemon_setup.record_panel_height(initial_preset.max_height);
             if let Some(win) = app.get_webview_window("main")
                 && let Ok(ns_win) = win.ns_window()
             {
@@ -892,6 +928,11 @@ pub fn run() {
                     let _ = beck_platform::panel::configure_non_activating_panel(
                         ns_win,
                         dark_default,
+                    );
+                    beck_platform::panel::reposition_panel_for_preset(
+                        ns_win,
+                        initial_preset,
+                        initial_preset.max_height,
                     );
                 }
             }
@@ -947,6 +988,11 @@ pub fn run() {
             updater_commit_restart,
             updater_take_handoff,
             open_external_url,
+            get_permissions_status,
+            request_accessibility_permission,
+            open_accessibility_settings,
+            open_keyboard_shortcuts_settings,
+            complete_onboarding,
         ])
         .on_window_event(move |window, event| {
             if let tauri::WindowEvent::Focused(false) = event {

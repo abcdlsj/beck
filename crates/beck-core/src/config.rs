@@ -50,7 +50,9 @@ impl Default for BeckConfig {
 #[serde(default)]
 pub struct GeneralConfig {
     pub hotkey: String,
+    pub language: String,
     pub theme: String,
+    pub layout_size: String,
     pub interface_font: String,
     pub text_font: String,
     pub search_engine_url: String,
@@ -58,13 +60,33 @@ pub struct GeneralConfig {
     pub shuangpin_scheme: String,
 }
 
+impl GeneralConfig {
+    pub fn normalized_language(&self) -> &'static str {
+        match self.language.trim().to_ascii_lowercase().as_str() {
+            "zh" | "zh-cn" | "zh-hans" => "zh",
+            "en" | "en-us" => "en",
+            _ => "system",
+        }
+    }
+
+    pub fn normalized_layout_size(&self) -> &'static str {
+        match self.layout_size.trim().to_ascii_lowercase().as_str() {
+            "compact" => "compact",
+            "large" => "large",
+            _ => "default",
+        }
+    }
+}
+
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             hotkey: "Option+Space".to_string(),
+            language: "system".to_string(),
             theme: "system".to_string(),
-            interface_font: "Avenir Next".to_string(),
-            text_font: "SF Mono".to_string(),
+            layout_size: "default".to_string(),
+            interface_font: "SF Pro Text".to_string(),
+            text_font: "JetBrains Mono".to_string(),
             search_engine_url: "https://www.google.com/search?q={{query}}".to_string(),
             default_ai_prompt: "explain".to_string(),
             shuangpin_scheme: "xiaohe".to_string(),

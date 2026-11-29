@@ -70,6 +70,7 @@ pub enum CatalogPayload {
     OpenClipboardHistory,
     OpenSnippetsBrowser,
     OpenSettings,
+    OpenOnboarding,
     OpenStats,
     OpenUninstall,
     OpenConfigFile,
@@ -180,6 +181,15 @@ impl CatalogEntry {
                 scheme,
             ),
             Self::make_builtin(
+                "builtin:onboarding",
+                CatalogKind::Builtin,
+                "Welcome & Setup Guide",
+                "Permissions, global hotkey, core preferences & quick start",
+                Some("guide"),
+                CatalogPayload::OpenOnboarding,
+                scheme,
+            ),
+            Self::make_builtin(
                 "builtin:stats",
                 CatalogKind::Builtin,
                 "Stats & Wrapped",
@@ -259,6 +269,32 @@ impl CatalogEntry {
         payload: CatalogPayload,
         scheme: ShuangpinScheme,
     ) -> Self {
+        let zh_keywords = match id {
+            "builtin:clipboard" => "剪贴板历史 剪贴板",
+            "builtin:snippets" => "文本片段 快捷短语 模板",
+            "builtin:settings" => "偏好设置 设置 语言 快捷键",
+            "builtin:onboarding" => "使用引导 上手指南 辅助功能 权限 向导",
+            "builtin:stats" => "使用统计 年度总结 统计",
+            "builtin:uninstall" => "卸载应用 清理残留 卸载",
+            "builtin:open-config" => "编辑配置文件 配置文件",
+            "builtin:quit" => "退出 退出应用",
+            "builtin:sync" => "立即同步 跨设备同步",
+            "builtin:reload" => "重载配置 刷新配置",
+            "win:left" => "左半屏 窗口左分屏 分屏",
+            "win:right" => "右半屏 窗口右分屏 分屏",
+            "win:top" => "上半屏 窗口上分屏",
+            "win:bottom" => "下半屏 窗口下分屏",
+            "win:center75" => "居中 窗口居中",
+            "win:max" => "最大化 全屏填充",
+            "win:next-display" => "移至下一显示器 下一个屏幕",
+            "win:prev-display" => "移至上一显示器 上一个屏幕",
+            _ => "",
+        };
+        let secondary_raw = if zh_keywords.is_empty() {
+            subtitle.to_string()
+        } else {
+            format!("{subtitle} {zh_keywords}")
+        };
         Self {
             id: id.to_string(),
             kind,
@@ -269,7 +305,7 @@ impl CatalogEntry {
             color_hex: None,
             arg_slots: Vec::new(),
             search_primary: SearchIndexText::build(title, scheme),
-            search_secondary: SearchIndexText::build(subtitle, scheme),
+            search_secondary: SearchIndexText::build(&secondary_raw, scheme),
             payload,
         }
     }

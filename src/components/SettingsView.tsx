@@ -4,14 +4,22 @@ import type {
   SettingsSnapshot,
   SyncConfigPatch,
   SyncStatusSnapshot,
+  SystemPermissionsStatus,
   UpdateStatus,
 } from '../types/ipc';
 import { createScrollIndicator, isImeComposing } from '../lib/ui';
+import {
+  formatHeldModifiers,
+  formatHotkeyDisplay,
+  keyEventToSpec,
+} from '../lib/hotkey';
+import { t } from '../lib/i18n';
 import { UpdatePill } from './UpdatePill';
 
 interface SettingsViewProps {
   settings: SettingsSnapshot;
   syncStatus: SyncStatusSnapshot | null;
+  permissions: SystemPermissionsStatus;
   updateStatus?: UpdateStatus;
   onUpdate: (patch: SettingsPatch) => void;
   onUpdateSync: (patch: SyncConfigPatch) => void;
@@ -20,6 +28,9 @@ interface SettingsViewProps {
   onTriggerSync: () => void;
   onOpenConfigFile: () => void;
   onCopyConfigPath: () => void;
+  onRequestAccessibility: () => void;
+  onOpenAccessibilitySettings: () => void;
+  onOpenOnboarding: () => void;
   onCheckUpdates?: () => void;
   onTriggerUpdate?: () => void;
   onRecordingChange: (recording: boolean) => void;
@@ -27,136 +38,24 @@ interface SettingsViewProps {
 
 function formatDeviceLabel(deviceId: string): string {
   const short = deviceId.replace(/^dev-/, '').slice(0, 8);
-  return `Device ID · ${short}`;
+  return t().settings.syncDeviceLabel(short);
 }
 
 function formatSyncTime(ms: number | null): string {
-  if (!ms) return 'Never';
+  const c = t().common;
+  if (!ms) return c.never;
   const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-  if (diffSec < 60) return 'just now';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-  return `${Math.floor(diffSec / 86400)}d ago`;
+  if (diffSec < 60) return c.justNow;
+  if (diffSec < 3600) return c.minutesAgo(Math.floor(diffSec / 60));
+  if (diffSec < 86400) return c.hoursAgo(Math.floor(diffSec / 3600));
+  return c.daysAgo(Math.floor(diffSec / 86400));
 }
-
-const DEFAULT_UI_FONT = 'Avenir Next';
-const DEFAULT_TEXT_FONT = 'SF Mono';
-
-const THEME_OPTIONS = [
-  { value: 'system', label: 'System' },
-  { value: 'dark', label: 'Dark' },
-  { value: 'light', label: 'Light' },
-] as const;
-
-const SHUANGPIN_OPTIONS = [
-  { value: 'xiaohe', label: 'Xiaohe' },
-  { value: 'microsoft', label: 'Microsoft' },
-  { value: 'none', label: 'Off' },
-] as const;
 
 const RETENTION_OPTIONS = [7, 30, 90, 365] as const;
-
-const CLIPBOARD_ENTER_OPTIONS = [
-  { value: 'copy', label: 'Copy' },
-  { value: 'paste', label: 'Paste' },
-] as const;
-
-const INTERFACE_FONT_PRESETS = [
-  'Avenir Next',
-  'SF Pro Text',
-  'Inter',
-  'Helvetica Neue',
-  'PingFang SC',
-  '-apple-system',
-];
-
-const TEXT_FONT_PRESETS = [
-  'SF Mono',
-  'JetBrains Mono',
-  'Menlo',
-  'Fira Code',
-  'Avenir Next',
-  'New York',
-  'Georgia',
-];
-
-function formatHotkeyDisplay(spec: string): string {
-  return spec
-    .split('+')
-    .map((p) => {
-      switch (p.trim().toLowerCase()) {
-        case 'cmd':
-        case 'command':
-          return '⌘';
-        case 'opt':
-        case 'option':
-        case 'alt':
-          return '⌥';
-        case 'ctrl':
-        case 'control':
-          return '⌃';
-        case 'shift':
-          return '⇧';
-        case 'space':
-          return 'Space';
-        default:
-          return p.trim().toUpperCase();
-      }
-    })
-    .join(' ');
-}
-
-function formatHeldModifiers(e: KeyboardEvent): string {
-  const syms: string[] = [];
-  if (e.ctrlKey) syms.push('⌃');
-  if (e.altKey) syms.push('⌥');
-  if (e.shiftKey) syms.push('⇧');
-  if (e.metaKey) syms.push('⌘');
-  return syms.length > 0 ? `${syms.join(' ')} …` : '';
-}
-
-function keyEventToSpec(e: KeyboardEvent): string | null {
-  const mods: string[] = [];
-  if (e.ctrlKey) mods.push('Control');
-  if (e.altKey) mods.push('Option');
-  if (e.shiftKey) mods.push('Shift');
-  if (e.metaKey) mods.push('Command');
-  if (mods.length === 0) return null;
-
-  const code = e.code;
-  let keyName: string | null = null;
-  if (code === 'Space') {
-    keyName = 'Space';
-  } else if (code === 'Tab') {
-    keyName = 'Tab';
-  } else if (code.startsWith('Key') && code.length === 4) {
-    keyName = code.slice(3).toUpperCase();
-  } else if (code.startsWith('Digit') && code.length === 6) {
-    keyName = code.slice(5);
-  } else if (/^F([1-9]|1[0-2])$/.test(code)) {
-    keyName = code;
-  } else {
-    const map: Record<string, string> = {
-      Minus: '-',
-      Equal: '=',
-      Semicolon: ';',
-      Comma: ',',
-      Period: '.',
-      Slash: '/',
-      Backquote: '`',
-    };
-    keyName = map[code] ?? null;
-  }
-
-  if (!keyName) return null;
-  return [...mods, keyName].join('+');
-}
 
 export function SettingsView(props: SettingsViewProps) {
   const [recording, setRecording] = createSignal(false);
   const [recordHint, setRecordHint] = createSignal('');
-  const [uiFontDraft, setUiFontDraft] = createSignal(props.settings.interface_font);
-  const [textFontDraft, setTextFontDraft] = createSignal(props.settings.text_font);
   const [gitRemote, setGitRemote] = createSignal('origin');
   const [gitBranch, setGitBranch] = createSignal('main');
   const [s3Endpoint, setS3Endpoint] = createSignal('');
@@ -171,13 +70,6 @@ export function SettingsView(props: SettingsViewProps) {
   let stageEl: HTMLDivElement | undefined;
   let recorderBtnEl: HTMLButtonElement | undefined;
   const scrollInd = createScrollIndicator();
-  let skipUiBlurCommit = false;
-  let skipTextBlurCommit = false;
-
-  createEffect(() => {
-    setUiFontDraft(props.settings.interface_font);
-    setTextFontDraft(props.settings.text_font);
-  });
 
   createEffect(() => {
     const s = props.syncStatus;
@@ -254,36 +146,6 @@ export function SettingsView(props: SettingsViewProps) {
     props.onRecordingChange(true);
   };
 
-  const commitUiFont = () => {
-    if (skipUiBlurCommit) {
-      skipUiBlurCommit = false;
-      return;
-    }
-    const val = uiFontDraft().trim();
-    if (!val) {
-      setUiFontDraft(props.settings.interface_font);
-      return;
-    }
-    if (val !== props.settings.interface_font) {
-      props.onUpdate({ interface_font: val });
-    }
-  };
-
-  const commitTextFont = () => {
-    if (skipTextBlurCommit) {
-      skipTextBlurCommit = false;
-      return;
-    }
-    const val = textFontDraft().trim();
-    if (!val) {
-      setTextFontDraft(props.settings.text_font);
-      return;
-    }
-    if (val !== props.settings.text_font) {
-      props.onUpdate({ text_font: val });
-    }
-  };
-
   const handleRecordKeyDown = (e: KeyboardEvent) => {
     if (!recording()) return;
     if (isImeComposing(e)) return;
@@ -305,7 +167,7 @@ export function SettingsView(props: SettingsViewProps) {
       stopRecording();
       props.onUpdate({ hotkey: spec });
     } else {
-      setRecordHint('Include ⌘ ⌥ ⌃ or ⇧');
+      setRecordHint(t().settings.hotkeyIncludeMod);
     }
   };
 
@@ -344,11 +206,32 @@ export function SettingsView(props: SettingsViewProps) {
     >
       <div class="settings-row">
         <div class="settings-meta">
-          <div class="settings-label">Appearance</div>
-          <div class="settings-desc">Switch between System, Dark HUD, and Crisp Light</div>
+          <div class="settings-label">{t().settings.languageLabel}</div>
+          <div class="settings-desc">{t().settings.languageDesc}</div>
         </div>
         <div class="segmented-group">
-          <For each={THEME_OPTIONS}>
+          <For each={t().settings.languageOptions}>
+            {(opt) => (
+              <button
+                type="button"
+                class="segmented-btn"
+                classList={{ active: props.settings.language === opt.value }}
+                onClick={() => props.onUpdate({ language: opt.value })}
+              >
+                {opt.label}
+              </button>
+            )}
+          </For>
+        </div>
+      </div>
+
+      <div class="settings-row">
+        <div class="settings-meta">
+          <div class="settings-label">{t().settings.appearanceLabel}</div>
+          <div class="settings-desc">{t().settings.appearanceDesc}</div>
+        </div>
+        <div class="segmented-group">
+          <For each={t().settings.themeOptions}>
             {(opt) => (
               <button
                 type="button"
@@ -365,8 +248,29 @@ export function SettingsView(props: SettingsViewProps) {
 
       <div class="settings-row">
         <div class="settings-meta">
-          <div class="settings-label">Global Hotkey</div>
-          <div class="settings-desc">Click and press modifier + key (e.g. ⌥ Space or ⌘ Space)</div>
+          <div class="settings-label">{t().settings.layoutSizeLabel}</div>
+          <div class="settings-desc">{t().settings.layoutSizeDesc}</div>
+        </div>
+        <div class="segmented-group">
+          <For each={t().settings.layoutSizeOptions}>
+            {(opt) => (
+              <button
+                type="button"
+                class="segmented-btn"
+                classList={{ active: (props.settings.layout_size || 'default') === opt.value }}
+                onClick={() => props.onUpdate({ layout_size: opt.value })}
+              >
+                {opt.label}
+              </button>
+            )}
+          </For>
+        </div>
+      </div>
+
+      <div class="settings-row">
+        <div class="settings-meta">
+          <div class="settings-label">{t().settings.hotkeyLabel}</div>
+          <div class="settings-desc">{t().settings.hotkeyDesc}</div>
         </div>
         <button
           ref={recorderBtnEl}
@@ -376,107 +280,18 @@ export function SettingsView(props: SettingsViewProps) {
           onClick={() => (recording() ? stopRecording() : startRecording())}
         >
           {recording()
-            ? recordHint() || 'Press shortcut… (⎋ cancel)'
+            ? recordHint() || t().settings.hotkeyPressKeys
             : formatHotkeyDisplay(props.settings.hotkey)}
         </button>
       </div>
 
       <div class="settings-row">
         <div class="settings-meta">
-          <div class="settings-label">Interface Font</div>
-          <div class="settings-desc">Font family for launcher UI, search bar, lists, and labels</div>
-        </div>
-        <div class="font-input-group">
-          <Show when={props.settings.interface_font !== DEFAULT_UI_FONT}>
-            <button
-              type="button"
-              class="settings-reset-btn"
-              title={`Reset to ${DEFAULT_UI_FONT}`}
-              onClick={() => props.onUpdate({ interface_font: DEFAULT_UI_FONT })}
-            >
-              Reset
-            </button>
-          </Show>
-          <input
-            class="settings-font-input"
-            list="beck-ui-fonts"
-            value={uiFontDraft()}
-            onInput={(e) => setUiFontDraft(e.currentTarget.value)}
-            onChange={commitUiFont}
-            onBlur={commitUiFont}
-            onKeyDown={(e) => {
-              if (isImeComposing(e)) return;
-              if (e.key === 'Enter') {
-                e.stopPropagation();
-                commitUiFont();
-                e.currentTarget.blur();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                e.stopPropagation();
-                skipUiBlurCommit = true;
-                setUiFontDraft(props.settings.interface_font);
-                e.currentTarget.blur();
-              }
-            }}
-          />
-          <datalist id="beck-ui-fonts">
-            <For each={INTERFACE_FONT_PRESETS}>{(f) => <option value={f} />}</For>
-          </datalist>
-        </div>
-      </div>
-
-      <div class="settings-row">
-        <div class="settings-meta">
-          <div class="settings-label">Text Font</div>
-          <div class="settings-desc">Font family for preview body, Markdown canvas, and code blocks</div>
-        </div>
-        <div class="font-input-group">
-          <Show when={props.settings.text_font !== DEFAULT_TEXT_FONT}>
-            <button
-              type="button"
-              class="settings-reset-btn"
-              title={`Reset to ${DEFAULT_TEXT_FONT}`}
-              onClick={() => props.onUpdate({ text_font: DEFAULT_TEXT_FONT })}
-            >
-              Reset
-            </button>
-          </Show>
-          <input
-            class="settings-font-input"
-            list="beck-text-fonts"
-            style={{ 'font-family': 'var(--font-text)' }}
-            value={textFontDraft()}
-            onInput={(e) => setTextFontDraft(e.currentTarget.value)}
-            onChange={commitTextFont}
-            onBlur={commitTextFont}
-            onKeyDown={(e) => {
-              if (isImeComposing(e)) return;
-              if (e.key === 'Enter') {
-                e.stopPropagation();
-                commitTextFont();
-                e.currentTarget.blur();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                e.stopPropagation();
-                skipTextBlurCommit = true;
-                setTextFontDraft(props.settings.text_font);
-                e.currentTarget.blur();
-              }
-            }}
-          />
-          <datalist id="beck-text-fonts">
-            <For each={TEXT_FONT_PRESETS}>{(f) => <option value={f} />}</For>
-          </datalist>
-        </div>
-      </div>
-
-      <div class="settings-row">
-        <div class="settings-meta">
-          <div class="settings-label">Shuangpin Scheme</div>
-          <div class="settings-desc">Double-pinyin index for Chinese app &amp; command search</div>
+          <div class="settings-label">{t().settings.shuangpinLabel}</div>
+          <div class="settings-desc">{t().settings.shuangpinDesc}</div>
         </div>
         <div class="segmented-group">
-          <For each={SHUANGPIN_OPTIONS}>
+          <For each={t().settings.shuangpinOptions}>
             {(opt) => (
               <button
                 type="button"
@@ -493,8 +308,8 @@ export function SettingsView(props: SettingsViewProps) {
 
       <div class="settings-row">
         <div class="settings-meta">
-          <div class="settings-label">Clipboard Retention</div>
-          <div class="settings-desc">Auto-expire unpinned clipboard items after N days</div>
+          <div class="settings-label">{t().settings.retentionLabel}</div>
+          <div class="settings-desc">{t().settings.retentionDesc}</div>
         </div>
         <div class="segmented-group tabular">
           <For each={RETENTION_OPTIONS}>
@@ -514,11 +329,11 @@ export function SettingsView(props: SettingsViewProps) {
 
       <div class="settings-row">
         <div class="settings-meta">
-          <div class="settings-label">Clipboard Enter Action</div>
-          <div class="settings-desc">Choose whether ↵ copies to clipboard or pastes to the active app</div>
+          <div class="settings-label">{t().settings.clipEnterLabel}</div>
+          <div class="settings-desc">{t().settings.clipEnterDesc}</div>
         </div>
         <div class="segmented-group">
-          <For each={CLIPBOARD_ENTER_OPTIONS}>
+          <For each={t().settings.clipEnterOptions}>
             {(opt) => (
               <button
                 type="button"
@@ -535,15 +350,62 @@ export function SettingsView(props: SettingsViewProps) {
 
       <div class="settings-row">
         <div class="settings-meta">
-          <div class="settings-label">Configuration File</div>
+          <div class="settings-label">
+            {t().settings.permissionsLabel}
+            <span
+              class="sync-pill"
+              classList={{
+                ready:
+                  props.permissions.accessibility_trusted && props.permissions.event_tap_active,
+              }}
+            >
+              {props.permissions.accessibility_trusted && props.permissions.event_tap_active
+                ? t().settings.permissionsGrantedTap
+                : props.permissions.accessibility_trusted
+                  ? t().settings.permissionsGranted
+                  : t().settings.permissionsNotGranted}
+            </span>
+          </div>
+          <div class="settings-desc">{t().settings.permissionsDesc}</div>
+        </div>
+        <div class="settings-btn-pair">
+          <Show
+            when={!props.permissions.accessibility_trusted}
+            fallback={
+              <button
+                type="button"
+                class="settings-action-btn"
+                onClick={props.onOpenAccessibilitySettings}
+              >
+                {t().settings.permissionsBtn}
+              </button>
+            }
+          >
+            <button
+              type="button"
+              class="settings-action-btn"
+              onClick={props.onRequestAccessibility}
+            >
+              {t().settings.grantAccessBtn}
+            </button>
+          </Show>
+          <button type="button" class="settings-action-btn" onClick={props.onOpenOnboarding}>
+            {t().settings.setupGuideBtn}
+          </button>
+        </div>
+      </div>
+
+      <div class="settings-row">
+        <div class="settings-meta">
+          <div class="settings-label">{t().settings.configFileLabel}</div>
           <div class="settings-desc settings-path tabular">{props.settings.config_path}</div>
         </div>
         <div class="settings-btn-pair">
           <button type="button" class="settings-action-btn" onClick={props.onCopyConfigPath}>
-            Copy Path
+            {t().settings.copyPathBtn}
           </button>
           <button type="button" class="settings-action-btn" onClick={props.onOpenConfigFile}>
-            Open File
+            {t().settings.openFileBtn}
           </button>
         </div>
       </div>
@@ -562,33 +424,34 @@ export function SettingsView(props: SettingsViewProps) {
           };
           const statusDesc = () => {
             const s = upd();
+            const d = t().settings;
             switch (s.state) {
               case 'checking':
-                return 'Checking for updates…';
+                return d.updatesChecking;
               case 'downloading':
-                return `Downloading v${s.latest ?? ''} (${Math.max(0, Math.min(99, s.progress || 0))}%)…`;
+                return d.updatesDownloading(s.latest ?? '', Math.max(0, Math.min(99, s.progress || 0)));
               case 'verifying':
-                return `Verifying signature for v${s.latest ?? ''}…`;
+                return d.updatesVerifying(s.latest ?? '');
               case 'ready_to_restart':
-                return `v${s.latest ?? ''} verified and ready to restart`;
+                return d.updatesReady(s.latest ?? '');
               case 'flushing':
               case 'installing':
-                return `Saving state & restarting into v${s.latest ?? ''}…`;
+                return d.updatesInstalling(s.latest ?? '');
               case 'error':
-                return s.error ? `Update failed: ${s.error}` : 'Update failed';
+                return d.updatesFailed(s.error);
               case 'available':
                 return s.can_apply
-                  ? `v${s.latest ?? ''} available — signed seamless update ready`
-                  : `v${s.latest ?? ''} available on GitHub Releases`;
+                  ? d.updatesAvailableApply(s.latest ?? '')
+                  : d.updatesAvailableWeb(s.latest ?? '');
               default:
-                return s.current ? `Running Beck v${s.current} · Up to date` : 'Signed auto-updates enabled';
+                return d.updatesCurrent(s.current ?? '');
             }
           };
           return (
             <div class="settings-row">
               <div class="settings-meta">
                 <div class="settings-label">
-                  Software Updates
+                  {t().settings.updatesLabel}
                   <Show when={upd().current}>
                     <span class="sync-pill tabular">v{upd().current}</span>
                   </Show>
@@ -611,7 +474,9 @@ export function SettingsView(props: SettingsViewProps) {
                   disabled={isCheckingOrBusy()}
                   onClick={() => props.onCheckUpdates?.()}
                 >
-                  {upd().state === 'checking' ? 'Checking…' : 'Check for Updates'}
+                  {upd().state === 'checking'
+                    ? t().settings.updatesCheckingBtn
+                    : t().settings.updatesCheckBtn}
                 </button>
               </div>
             </div>
@@ -623,10 +488,10 @@ export function SettingsView(props: SettingsViewProps) {
         {(sync) => (
           <>
             <div class="settings-section-head">
-              <span>Cross-Device Sync</span>
+              <span>{t().settings.syncSectionTitle}</span>
               <span
                 class="settings-device-tag tabular"
-                title={`Unique sync device ID: ${sync().device_id}`}
+                title={sync().device_id}
               >
                 {formatDeviceLabel(sync().device_id)}
               </span>
@@ -635,13 +500,17 @@ export function SettingsView(props: SettingsViewProps) {
             <div class="settings-row">
               <div class="settings-meta">
                 <div class="settings-label">
-                  Sync Backend
+                  {t().settings.syncModeLabel}
                   <Show when={sync().mode === 's3'}>
                     <span class="sync-pill" classList={{ ready: sync().s3_has_credentials }}>
-                      {sync().s3_has_credentials ? 'Keys OK' : 'No Keys'}
+                      {sync().s3_has_credentials
+                        ? t().settings.syncS3KeysReady
+                        : t().settings.syncS3KeysMissing}
                     </span>
                     <span class="sync-pill" classList={{ ready: sync().s3_has_master_key }}>
-                      {sync().s3_has_master_key ? 'Vault OK' : 'No Passphrase'}
+                      {sync().s3_has_master_key
+                        ? t().settings.syncS3KeyReady
+                        : t().settings.syncS3KeyMissing}
                     </span>
                   </Show>
                 </div>
@@ -652,12 +521,15 @@ export function SettingsView(props: SettingsViewProps) {
                   {sync().last_error
                     ? sync().last_error
                     : sync().mode === 'off'
-                      ? 'Local only · pick Git (config) or S3/R2 (all-in-one E2EE)'
+                      ? t().settings.syncDescOff
                       : sync().mode === 'git'
                         ? !sync().git_repo_initialized
-                          ? 'Run `git init` in ~/.config/beck (local.toml auto-ignored)'
-                          : `Git ${sync().git_remote}/${sync().git_branch} · Last synced ${formatSyncTime(sync().last_sync_ms)}`
-                        : `S3/R2 E2EE (config + state) · Last synced ${formatSyncTime(sync().last_sync_ms)} · ${sync().s3_pending_ops} pending`}
+                          ? t().settings.syncGitDesc
+                          : t().settings.syncDescGit(formatSyncTime(sync().last_sync_ms))
+                        : t().settings.syncDescS3(
+                            formatSyncTime(sync().last_sync_ms),
+                            sync().s3_pending_ops,
+                          )}
                 </div>
               </div>
               <div class="settings-btn-pair">
@@ -667,7 +539,7 @@ export function SettingsView(props: SettingsViewProps) {
                     class="settings-action-btn"
                     onClick={() => props.onTriggerSync()}
                   >
-                    Sync Now
+                    {t().settings.syncNowBtn}
                   </button>
                 </Show>
                 <div class="segmented-group">
@@ -677,7 +549,7 @@ export function SettingsView(props: SettingsViewProps) {
                     classList={{ active: sync().mode === 'off' }}
                     onClick={() => props.onUpdateSync({ mode: 'off' })}
                   >
-                    Off
+                    {t().settings.syncModes[0].label}
                   </button>
                   <button
                     type="button"
@@ -685,7 +557,7 @@ export function SettingsView(props: SettingsViewProps) {
                     classList={{ active: sync().mode === 'git' }}
                     onClick={() => props.onUpdateSync({ mode: 'git' })}
                   >
-                    Git
+                    {t().settings.syncModes[1].label}
                   </button>
                   <button
                     type="button"
@@ -739,7 +611,7 @@ export function SettingsView(props: SettingsViewProps) {
                 <div class="sync-grid-2">
                   <input
                     class="settings-sync-input"
-                    placeholder="Endpoint (e.g. https://<id>.r2.cloudflarestorage.com)"
+                    placeholder={t().settings.syncS3EndpointPh}
                     value={s3Endpoint()}
                     onInput={(e) => setS3Endpoint(e.currentTarget.value)}
                     onBlur={commitS3Fields}
@@ -753,7 +625,7 @@ export function SettingsView(props: SettingsViewProps) {
                   />
                   <input
                     class="settings-sync-input"
-                    placeholder="Bucket name"
+                    placeholder={t().settings.syncS3BucketPh}
                     value={s3Bucket()}
                     onInput={(e) => setS3Bucket(e.currentTarget.value)}
                     onBlur={commitS3Fields}
@@ -769,7 +641,7 @@ export function SettingsView(props: SettingsViewProps) {
                 <div class="sync-grid-2">
                   <input
                     class="settings-sync-input"
-                    placeholder="Region (auto / us-east-1)"
+                    placeholder={t().settings.syncS3RegionPh}
                     value={s3Region()}
                     onInput={(e) => setS3Region(e.currentTarget.value)}
                     onBlur={commitS3Fields}
@@ -783,7 +655,7 @@ export function SettingsView(props: SettingsViewProps) {
                   />
                   <input
                     class="settings-sync-input"
-                    placeholder="Prefix (beck/)"
+                    placeholder={t().settings.syncS3PrefixPh}
                     value={s3Prefix()}
                     onInput={(e) => setS3Prefix(e.currentTarget.value)}
                     onBlur={commitS3Fields}
@@ -800,7 +672,7 @@ export function SettingsView(props: SettingsViewProps) {
                   <input
                     class="settings-sync-input"
                     type="password"
-                    placeholder="S3 Access Key (saved to Keychain)"
+                    placeholder={t().settings.syncS3AkPh}
                     value={s3AccessKey()}
                     onInput={(e) => setS3AccessKey(e.currentTarget.value)}
                     onKeyDown={(e) => e.stopPropagation()}
@@ -808,7 +680,7 @@ export function SettingsView(props: SettingsViewProps) {
                   <input
                     class="settings-sync-input"
                     type="password"
-                    placeholder="S3 Secret Key"
+                    placeholder={t().settings.syncS3SkPh}
                     value={s3SecretKey()}
                     onInput={(e) => setS3SecretKey(e.currentTarget.value)}
                     onKeyDown={(e) => {
@@ -822,14 +694,14 @@ export function SettingsView(props: SettingsViewProps) {
                     disabled={syncBusy() || !s3AccessKey().trim() || !s3SecretKey().trim()}
                     onClick={() => void handleSaveCredentials()}
                   >
-                    Save Keys
+                    {t().settings.syncS3SaveKeysBtn}
                   </button>
                 </div>
                 <div class="sync-secret-row">
                   <input
                     class="settings-sync-input"
                     type="password"
-                    placeholder="Master Sync Passphrase (Argon2id · same across all Macs)"
+                    placeholder={t().settings.syncS3PassPh}
                     value={syncPassphrase()}
                     onInput={(e) => setSyncPassphrase(e.currentTarget.value)}
                     onKeyDown={(e) => {
@@ -843,7 +715,9 @@ export function SettingsView(props: SettingsViewProps) {
                     disabled={syncBusy() || syncPassphrase().trim().length < 6}
                     onClick={() => void handleSetupPassphrase()}
                   >
-                    {sync().s3_has_master_key ? 'Verify / Update' : 'Set Passphrase'}
+                    {sync().s3_has_master_key
+                      ? t().settings.syncS3UpdatePassBtn
+                      : t().settings.syncS3SetPassBtn}
                   </button>
                 </div>
               </div>

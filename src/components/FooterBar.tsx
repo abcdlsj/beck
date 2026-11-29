@@ -1,5 +1,6 @@
 import { Show } from 'solid-js';
 import type { UpdateStatus, ViewMode } from '../types/ipc';
+import { t } from '../lib/i18n';
 import { UpdatePill } from './UpdatePill';
 
 interface FooterBarProps {
@@ -65,7 +66,7 @@ export function FooterBar(props: FooterBarProps) {
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => props.onRetry?.()}
           >
-            <span>Retry</span>
+            <span>{t().common.retry}</span>
             <span class="keycap">⌘R</span>
           </button>
         </Show>
@@ -110,7 +111,7 @@ export function FooterBar(props: FooterBarProps) {
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => props.onToggleActions?.()}
           >
-            <span>Actions</span>
+            <span>{t().common.actions}</span>
             <span class="keycap">⌘K</span>
           </button>
         </Show>
