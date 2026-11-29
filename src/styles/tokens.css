@@ -26,6 +26,8 @@
   --lh-title: 22px;
   --lh-body: 20px;
   --lh-sub: 19px;
+  --fw-list-title: 400;
+  --ls-list-title: 0.005em;
   --control-h: 28px;
   --seg-h: 26px;
   --keycap-h: 20px;
@@ -116,6 +118,8 @@
 
 :root[data-theme="light"] {
   /* Crisp Light — 100% opaque surface inside rounded shell for razor-sharp native macOS text */
+  --fw-list-title: 400;
+  --ls-list-title: -0.005em;
   --bg-glass: #FBFBFD;
   --border-outer: rgba(0, 0, 0, 0.15);
   --rim-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.90);
@@ -172,11 +176,14 @@ body,
   overscroll-behavior: none;
 }
 
-/* On opaque light surfaces (#FBFBFD), subpixel-antialiased matches Safari/AppKit stem weight */
+/* Light mode keeps macOS native font smoothing on opaque light surfaces (#FBFBFD),
+   matching AppKit/Safari Regular stem weight; Dark mode stays on grayscale `antialiased`
+   to avoid white-on-dark optical bloom (irradiation illusion). */
 :root[data-theme="light"],
 :root[data-theme="light"] body,
 :root[data-theme="light"] #root {
-  -webkit-font-smoothing: subpixel-antialiased;
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
 }
 
 .tabular {

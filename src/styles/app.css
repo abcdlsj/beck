@@ -318,7 +318,8 @@
 .row-title {
   font-size: var(--fs-title);
   line-height: var(--lh-title);
-  font-weight: 500;
+  font-weight: var(--fw-list-title);
+  letter-spacing: var(--ls-list-title);
   color: var(--text-list-title);
   white-space: nowrap;
   overflow: hidden;
@@ -544,7 +545,8 @@
   min-width: 0;
   font-size: var(--fs-body);
   line-height: var(--lh-body);
-  font-weight: 500;
+  font-weight: var(--fw-list-title);
+  letter-spacing: var(--ls-list-title);
   color: var(--text-list-title);
   white-space: nowrap;
   overflow: hidden;

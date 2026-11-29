@@ -166,7 +166,7 @@ macOS 窗口必须配置为「非激活悬浮面板（`NonactivatingPanel`）」
 | :---- | :---- | :---- | :---- |
 | **顶栏主输入框文本** | `Avenir Next, PingFang SC` | `18 px` / `24 px` | Regular (400)，字距 `-0.01em`，光标颜色与一级主文本一致，占位符采用三级弱化色 |
 | **顶栏上下文胶囊与参数槽** | `Avenir Next, PingFang SC` | `13 px` / `20 px` | Medium (500)，高度 `26 px`，水平内边距 `8 px`，与主输入文字形成清晰主次区分 |
-| **列表项主标题** | `Avenir Next, PingFang SC` | `13.5 px` / `20 px` | Medium (500)，单行溢出省略；选中态下提升对比度，不做粗体跳变以防宽度抖动 |
+| **列表项主标题** | `-apple-system, PingFang SC` | `15 px` / `22 px`（Default） | Regular (400)，单行溢出省略；浅色采用系统默认平滑（`auto`）配微收字距，深色采用灰度抗锯齿（`antialiased`）配微松字距抵消白字光晕；选中态仅提升对比度，不做粗体跳变以防宽度抖动 |
 | **列表项行内副标题** | `Avenir Next, PingFang SC` | `12.5 px` / `18 px` | Regular (400)，紧随主标题右侧（间距 `8 px`），单行尾部省略 |
 | **内联计算主结果** | `SF Mono` | `22 px` / `28 px` | Medium (500)，配合等宽数字对齐，一眼抓取核心结果 |
 | **双栏预览与流式画布正文** | `Avenir Next, PingFang SC` | `13.5 px` / `22 px` | Regular (400)，行高约 `1.63`，段落间距 `10 px`，保障长段翻译、总结或文本片段的舒适阅读 |
