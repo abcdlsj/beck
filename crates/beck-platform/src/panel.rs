@@ -28,6 +28,11 @@ pub struct PanelSizePreset {
     pub min_height: f64,
     pub max_height: f64,
     pub top_anchor_ratio: f64,
+    pub header_height: f64,
+    pub footer_height: f64,
+    pub row_height: f64,
+    pub calc_height: f64,
+    pub max_stage_height: f64,
 }
 
 impl PanelSizePreset {
@@ -38,20 +43,47 @@ impl PanelSizePreset {
                 min_height: 300.0,
                 max_height: 440.0,
                 top_anchor_ratio: 0.22,
+                header_height: 52.0,
+                footer_height: 30.0,
+                row_height: 40.0,
+                calc_height: 72.0,
+                max_stage_height: 358.0,
             },
             "large" => Self {
                 width: 860.0,
                 min_height: 384.0,
                 max_height: 576.0,
                 top_anchor_ratio: 0.18,
+                header_height: 62.0,
+                footer_height: 38.0,
+                row_height: 50.0,
+                calc_height: 88.0,
+                max_stage_height: 476.0,
             },
             _ => Self {
                 width: PANEL_WIDTH,
                 min_height: PANEL_MIN_HEIGHT,
                 max_height: PANEL_MAX_HEIGHT,
                 top_anchor_ratio: PANEL_TOP_ANCHOR_RATIO,
+                header_height: 56.0,
+                footer_height: 34.0,
+                row_height: 44.0,
+                calc_height: 80.0,
+                max_stage_height: 414.0,
             },
         }
+    }
+
+    /// Computes the exact Root view panel height matching frontend `LAYOUT_METRICS`
+    /// so the native window opens at its final pixel height with zero post-show jump.
+    pub fn root_height_for(&self, row_count: usize, has_calc: bool) -> f64 {
+        let calc_h = if has_calc { self.calc_height } else { 0.0 };
+        let stage_h = self
+            .max_stage_height
+            .min(12.0 + calc_h + (row_count.min(8) as f64) * self.row_height);
+        (self.header_height + stage_h + self.footer_height)
+            .clamp(self.min_height, self.max_height)
+            .round()
     }
 }
 
@@ -60,11 +92,10 @@ mod mac {
     use super::*;
     use core::ffi::c_void;
     use objc2::runtime::{AnyClass, AnyObject, Bool, MessageReceiver};
-    use objc2::{class, msg_send, sel};
+    use objc2::{msg_send, sel};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSColor,
-        NSEvent, NSRunningApplication, NSScreen, NSView, NSVisualEffectBlendingMode,
-        NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
+        NSEvent, NSRunningApplication, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior,
         NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
     };
     use objc2_foundation::{
@@ -230,9 +261,11 @@ mod mac {
         win.setOpaque(false);
         win.setHasShadow(true);
         win.setBackgroundColor(Some(&NSColor::clearColor()));
+        win.setAnimationBehavior(NSWindowAnimationBehavior::None);
         win.setCollectionBehavior(panel_collection_behavior());
 
-        // Attach native vibrancy behind the WebView with 12px continuous corner mask
+        // Clip content view layer to a clean 12px circular corner mask matching CSS `border-radius: 12px`
+        // (without an NSVisualEffectView backdrop that leaks corner artifacts over bright windows on macOS).
         if let Some(content_view) = win.contentView() {
             content_view.setWantsLayer(true);
             let _: () = unsafe {
@@ -241,49 +274,22 @@ mod mac {
                     let clear = NSColor::clearColor();
                     let cg_clear: *mut c_void = msg_send![&*clear, CGColor];
                     let _: () = msg_send![cv_layer, setBackgroundColor: cg_clear];
+                    let _: () = msg_send![cv_layer, setCornerRadius: 12.0_f64];
+                    let _: () = msg_send![cv_layer, setMasksToBounds: true];
+                    if msg_send![cv_layer, respondsToSelector: sel!(setCornerCurve:)] {
+                        let curve = NSString::from_str("circular");
+                        let _: () = msg_send![cv_layer, setCornerCurve: &*curve];
+                    }
                 }
             };
-            let mtm = unsafe { MainThreadMarker::new_unchecked() };
-            let bounds = content_view.bounds();
-            let effect_view = NSVisualEffectView::initWithFrame(mtm.alloc(), bounds);
-            let material = if dark_mode {
-                NSVisualEffectMaterial::HUDWindow
-            } else {
-                NSVisualEffectMaterial::Popover
-            };
-            effect_view.setMaterial(material);
-            effect_view.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-            effect_view.setState(NSVisualEffectState::Active);
-            effect_view.setAutoresizingMask(
-                objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
-                    | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
-            );
-            effect_view.setWantsLayer(true);
-
-            let _: () = unsafe {
-                let layer: *mut AnyObject = msg_send![&*effect_view, layer];
-                if !layer.is_null() {
-                    let _: () = msg_send![layer, setCornerRadius: 12.0_f64];
-                    let _: () = msg_send![layer, setMasksToBounds: true];
-                }
-            };
-
-            let subviews = content_view.subviews();
-            if let Some(first) = subviews.iter().next() {
-                content_view.addSubview_positioned_relativeTo(
-                    &effect_view,
-                    objc2_app_kit::NSWindowOrderingMode::Below,
-                    Some(&first),
-                );
-            } else {
-                content_view.addSubview(&effect_view);
-            }
 
             configure_native_webviews(&content_view);
         }
 
         unsafe {
+            set_panel_vibrancy_mode(ns_window_ptr, dark_mode);
             reposition_panel_top_22_percent(ns_window_ptr, PANEL_MAX_HEIGHT);
+            win.invalidateShadow();
         }
         Ok(())
     }
@@ -406,7 +412,7 @@ mod mac {
         }
     }
 
-    /// Updates vibrancy material dynamically when theme toggles between Dark HUD & Crisp Light.
+    /// Updates native window appearance (Dark Aqua / Aqua) when theme toggles.
     ///
     /// # Safety
     /// Must be called on the main thread with a valid `NSWindow*`.
@@ -415,19 +421,19 @@ mod mac {
             return;
         }
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
-        let Some(content_view) = win.contentView() else {
+        let Some(appearance_cls) = AnyClass::get(c"NSAppearance") else {
             return;
         };
-        let target_cls = class!(NSVisualEffectView);
-        for subview in content_view.subviews().iter() {
-            let is_vev: bool = unsafe { msg_send![&*subview, isKindOfClass: target_cls] };
-            if is_vev {
-                let material = if dark_mode {
-                    NSVisualEffectMaterial::HUDWindow
-                } else {
-                    NSVisualEffectMaterial::Popover
-                };
-                let _: () = unsafe { msg_send![&*subview, setMaterial: material] };
+        let name = if dark_mode {
+            NSString::from_str("NSAppearanceNameDarkAqua")
+        } else {
+            NSString::from_str("NSAppearanceNameAqua")
+        };
+        unsafe {
+            let appearance: *mut AnyObject =
+                msg_send![appearance_cls, appearanceNamed: &*name];
+            if !appearance.is_null() {
+                let _: () = msg_send![win, setAppearance: appearance];
             }
         }
     }
@@ -477,7 +483,16 @@ mod mac {
             NSPoint::new(x, origin_y),
             NSSize::new(width, clamped_h),
         );
+        let cur = win.frame();
+        if (cur.origin.x - x).abs() < 0.5
+            && (cur.origin.y - origin_y).abs() < 0.5
+            && (cur.size.width - width).abs() < 0.5
+            && (cur.size.height - clamped_h).abs() < 0.5
+        {
+            return;
+        }
         win.setFrame_display(rect, true);
+        win.invalidateShadow();
     }
 
     pub unsafe fn reposition_panel_top_22_percent(ns_window_ptr: *mut c_void, height: f64) {
@@ -501,8 +516,13 @@ mod mac {
         }
         let mtm = unsafe { MainThreadMarker::new_unchecked() };
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
-        win.setCollectionBehavior(panel_collection_behavior());
-        win.setLevel(101);
+        let desired_behavior = panel_collection_behavior();
+        if win.collectionBehavior() != desired_behavior {
+            win.setCollectionBehavior(desired_behavior);
+        }
+        if win.level() != 101 {
+            win.setLevel(101);
+        }
         win.orderFrontRegardless();
 
         let app = NSApplication::sharedApplication(mtm);
@@ -711,6 +731,24 @@ mod tests {
         assert!(behavior.contains(NSWindowCollectionBehavior::FullScreenAuxiliary));
         assert!(behavior.contains(NSWindowCollectionBehavior::Stationary));
         assert!(behavior.contains(NSWindowCollectionBehavior::IgnoresCycle));
+    }
+
+    #[test]
+    fn root_height_for_matches_frontend_layout_metrics_exactly() {
+        let compact = super::PanelSizePreset::from_layout_size("compact");
+        assert_eq!(compact.root_height_for(8, false), 414.0);
+        assert_eq!(compact.root_height_for(1, false), 300.0);
+        assert_eq!(compact.root_height_for(8, true), 440.0);
+
+        let default = super::PanelSizePreset::from_layout_size("default");
+        assert_eq!(default.root_height_for(8, false), 454.0);
+        assert_eq!(default.root_height_for(1, false), 340.0);
+        assert_eq!(default.root_height_for(8, true), 504.0);
+
+        let large = super::PanelSizePreset::from_layout_size("large");
+        assert_eq!(large.root_height_for(8, false), 512.0);
+        assert_eq!(large.root_height_for(1, false), 384.0);
+        assert_eq!(large.root_height_for(8, true), 576.0);
     }
 
     #[test]

@@ -286,6 +286,14 @@ export interface WakePayload {
   has_selection: boolean;
   selection_chars: number;
   preserve_state: boolean;
+  applied_height: number;
+  initial_root: RootQueryResponse | null;
+}
+
+export interface HiddenResetPayload {
+  initial_root: RootQueryResponse;
+  applied_height: number;
+  layout_size: LayoutSize | string;
 }
 
 export interface FooterFeedbackEvent {

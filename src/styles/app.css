@@ -8,19 +8,10 @@
   border-radius: 12px;
   background: var(--bg-glass);
   border: 0.5px solid var(--border-outer);
-  box-shadow: var(--rim-highlight), var(--shadow-outer);
+  box-shadow: var(--rim-highlight);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  transform-origin: top center;
-}
-
-.panel-shell.waking {
-  animation: panel-wake 90ms ease-out forwards;
-}
-
-.panel-shell.hiding {
-  animation: panel-hide 60ms ease-in forwards;
 }
 
 /* 1. Header Bar — responsive height via layout preset */

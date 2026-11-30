@@ -1,5 +1,6 @@
 import {
   Show,
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -12,6 +13,7 @@ import {
   onCatalogUpdated,
   onClipboardUpdated,
   onFeedback,
+  onHidden,
   onStream,
   onWake,
 } from './lib/tauri';
@@ -69,7 +71,6 @@ function normalizeLayoutSize(size: string | undefined | null): 'compact' | 'defa
 
 export default function App() {
   const [mode, setMode] = createSignal<ViewMode>('root');
-  const [animState, setAnimState] = createSignal<'idle' | 'waking' | 'hiding'>('waking');
   const [cmdHeld, setCmdHeld] = createSignal(false);
 
   // Context metadata
@@ -169,23 +170,12 @@ export default function App() {
   let feedbackTimer: number | undefined;
   let elapsedInterval: number | undefined;
   let cmdHoldTimer: number | undefined;
-  let wakeAnimTimer: number | undefined;
   let streamStartTs = 0;
   let lastResizedKey = '';
 
   let headerInputEl: HTMLInputElement | undefined;
   let previewScrollEl: HTMLDivElement | undefined;
   let canvasScrollEl: HTMLDivElement | undefined;
-
-  const triggerWakeAnim = () => {
-    window.clearTimeout(wakeAnimTimer);
-    setAnimState('waking');
-    wakeAnimTimer = window.setTimeout(() => {
-      if (animState() === 'waking') {
-        setAnimState('idle');
-      }
-    }, 110);
-  };
 
   const clearCmdHold = () => {
     window.clearTimeout(cmdHoldTimer);
@@ -217,19 +207,33 @@ export default function App() {
     onFeedback: showFeedback,
   });
 
+  let lastPanelDark: boolean | null = null;
+  let lastAppliedFontsKey = '';
+
   const applyTheme = (pref: string) => {
     const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
     const dark = pref === 'dark' || (pref !== 'light' && prefersDark);
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-    void api.setPanelTheme(dark);
+    const nextTheme = dark ? 'dark' : 'light';
+    if (document.documentElement.dataset.theme !== nextTheme) {
+      document.documentElement.dataset.theme = nextTheme;
+    }
+    if (lastPanelDark !== dark) {
+      lastPanelDark = dark;
+      void api.setPanelTheme(dark);
+    }
   };
 
   const applyLayoutSize = (size: string | undefined | null) => {
     const norm = normalizeLayoutSize(size);
-    document.documentElement.dataset.layout = norm;
+    if (document.documentElement.dataset.layout !== norm) {
+      document.documentElement.dataset.layout = norm;
+    }
   };
 
   const applyFonts = (interfaceFont: string, textFont: string) => {
+    const fontsKey = `${interfaceFont}\0${textFont}`;
+    if (fontsKey === lastAppliedFontsKey) return;
+    lastAppliedFontsKey = fontsKey;
     const quote = (f: string) =>
       f.startsWith('-') || f.includes(',') ? f : `"${f.replace(/"/g, '')}"`;
     const uiRaw = (interfaceFont || 'SF Pro Text').trim();
@@ -409,14 +413,10 @@ export default function App() {
     }
   });
 
-  const hideWithFade = () => {
+  const hidePanelNow = () => {
     clearCmdHold();
     setArmedConfirmId(null);
-    setAnimState('hiding');
-    window.setTimeout(() => {
-      void api.panelHide();
-      setAnimState('idle');
-    }, 60);
+    void api.panelHide();
   };
 
   const handleExecuteResponse = (res: ExecuteResponse) => {
@@ -1057,7 +1057,7 @@ export default function App() {
       return;
     }
     // 5. In root with empty query -> hide panel immediately
-    hideWithFade();
+    hidePanelNow();
   };
 
   const handleCanvasRetry = async (toggleFallback: boolean) => {
@@ -1129,7 +1129,7 @@ export default function App() {
     // Global 1-step escape: ⌘ + Esc hides unconditionally from any depth
     if (e.key === 'Escape' && e.metaKey) {
       e.preventDefault();
-      hideWithFade();
+      hidePanelNow();
       return;
     }
 
@@ -1371,34 +1371,36 @@ export default function App() {
     mediaQuery.addEventListener('change', onThemeMedia);
 
     const unWake = await onWake((payload) => {
+      const nextLayout = normalizeLayoutSize(payload.layout_size);
       setLanguagePref(payload.language);
       themePref = payload.theme;
       applyTheme(payload.theme);
       applyLayoutSize(payload.layout_size);
       applyFonts(payload.interface_font, payload.text_font);
-      setSettings((prev) => ({
-        ...prev,
-        language: payload.language,
-        theme: payload.theme,
-        layout_size: payload.layout_size,
-        interface_font: payload.interface_font,
-        text_font: payload.text_font,
-        clipboard_enter_action: payload.clipboard_enter_action,
-      }));
-      setFrontmostApp(payload.frontmost_app);
-      setSelectionChars(payload.selection_chars);
       clearCmdHold();
-      triggerWakeAnim();
+
+      // Sync resize dedup key with the exact pixel height Rust already applied before ordering front
+      lastResizedKey = `${nextLayout}:${Math.round(payload.applied_height)}`;
 
       // Preserve the exact active window/view when beck was dismissed by clicking another app
       // or while the user is walking through Onboarding (e.g. returning from System Settings).
       if (payload.preserve_state || mode() === 'onboarding') {
+        batch(() => {
+          setSettings((prev) => ({
+            ...prev,
+            language: payload.language,
+            theme: payload.theme,
+            layout_size: payload.layout_size,
+            interface_font: payload.interface_font,
+            text_font: payload.text_font,
+            clipboard_enter_action: payload.clipboard_enter_action,
+          }));
+          setFrontmostApp(payload.frontmost_app);
+          setSelectionChars(payload.selection_chars);
+        });
         if (mode() === 'onboarding' || mode() === 'settings') {
           void refreshPermissionsStatus();
         }
-        const h = desiredHeight();
-        lastResizedKey = `${normalizeLayoutSize(payload.layout_size)}:${h}`;
-        void api.panelResize(h);
         void api.panelReadyFlush().then((extra) => {
           const typed = `${payload.prebuffered}${extra}`;
           if (typed && mode() === 'root') {
@@ -1424,22 +1426,71 @@ export default function App() {
       splitPreviewDebouncer.cancel();
       uninstPlanDebouncer.cancel();
       scriptRefreshScheduler.cancel();
-      setPopoverOpen(false);
-      setUninstConfirmArmed(false);
-      setArmedConfirmId(null);
-      setMode('root');
+      rootQuerySeq += 1;
 
-      // Combine wake prebuffer + any characters buffered in the few ms before WebView ready
+      batch(() => {
+        setSettings((prev) => ({
+          ...prev,
+          language: payload.language,
+          theme: payload.theme,
+          layout_size: payload.layout_size,
+          interface_font: payload.interface_font,
+          text_font: payload.text_font,
+          clipboard_enter_action: payload.clipboard_enter_action,
+        }));
+        setFrontmostApp(payload.frontmost_app);
+        setSelectionChars(payload.selection_chars);
+        setPopoverOpen(false);
+        setUninstConfirmArmed(false);
+        setArmedConfirmId(null);
+        setMode('root');
+        setRootQuery(payload.prebuffered);
+        if (payload.initial_root) {
+          setCalc(payload.initial_root.calc);
+          setRootItems(payload.initial_root.items);
+          setFallbackRows(payload.initial_root.fallback_rows);
+          setIsPortMode(payload.initial_root.is_port_mode);
+          setRootIdx(0);
+        }
+      });
+
+      const focusAndPlace = (len: number) => {
+        headerInputEl?.focus();
+        headerInputEl?.setSelectionRange(len, len);
+      };
+      queueMicrotask(() => focusAndPlace(payload.prebuffered.length));
+      requestAnimationFrame(() => focusAndPlace(rootQuery().length));
+
+      // Drain any characters typed during the few ms before WebView received wake
       void api.panelReadyFlush().then((extra) => {
+        if (!extra && payload.initial_root) return;
         const initial = `${payload.prebuffered}${extra}`;
         setRootQuery(initial);
         void runRootQuery(initial);
-        const focusAndPlace = () => {
-          headerInputEl?.focus();
-          headerInputEl?.setSelectionRange(initial.length, initial.length);
-        };
-        queueMicrotask(focusAndPlace);
-        requestAnimationFrame(focusAndPlace);
+        queueMicrotask(() => focusAndPlace(initial.length));
+        requestAnimationFrame(() => focusAndPlace(initial.length));
+      });
+    });
+
+    const unHidden = await onHidden((payload) => {
+      if (mode() === 'onboarding') return;
+      splitQueryDebouncer.cancel();
+      splitPreviewDebouncer.cancel();
+      uninstPlanDebouncer.cancel();
+      scriptRefreshScheduler.cancel();
+      rootQuerySeq += 1;
+      lastResizedKey = `${normalizeLayoutSize(payload.layout_size)}:${Math.round(payload.applied_height)}`;
+      batch(() => {
+        setPopoverOpen(false);
+        setUninstConfirmArmed(false);
+        setArmedConfirmId(null);
+        setMode('root');
+        setRootQuery('');
+        setCalc(payload.initial_root.calc);
+        setRootItems(payload.initial_root.items);
+        setFallbackRows(payload.initial_root.fallback_rows);
+        setIsPortMode(payload.initial_root.is_port_mode);
+        setRootIdx(0);
       });
     });
 
@@ -1513,7 +1564,6 @@ export default function App() {
     });
 
     // Bootstrap initial state
-    triggerWakeAnim();
     let shouldRevealPanel = true;
     try {
       const [boot, handoff] = await Promise.all([
@@ -1593,6 +1643,9 @@ export default function App() {
       // Allow preview rendering in standalone Vite mode
     } finally {
       if (shouldRevealPanel) {
+        const h = desiredHeight();
+        lastResizedKey = `${normalizeLayoutSize(settings().layout_size)}:${h}`;
+        await api.panelResize(h).catch(() => {});
         requestAnimationFrame(() => {
           void api.revealInitialPanel().catch(() => {});
         });
@@ -1609,12 +1662,12 @@ export default function App() {
       window.clearInterval(elapsedInterval);
       window.clearTimeout(feedbackTimer);
       window.clearTimeout(cmdHoldTimer);
-      window.clearTimeout(wakeAnimTimer);
       splitQueryDebouncer.cancel();
       splitPreviewDebouncer.cancel();
       uninstPlanDebouncer.cancel();
       scriptRefreshScheduler.cancel();
       unWake();
+      unHidden();
       unCatalog();
       unClipboard();
       unStream();
@@ -1943,16 +1996,7 @@ export default function App() {
   };
 
   return (
-    <main
-      class="panel-shell"
-      classList={{
-        waking: animState() === 'waking',
-        hiding: animState() === 'hiding',
-      }}
-      onAnimationEnd={() => {
-        if (animState() === 'waking') setAnimState('idle');
-      }}
-    >
+    <main class="panel-shell">
       <HeaderBar
         mode={mode()}
         query={

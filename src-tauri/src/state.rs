@@ -297,6 +297,15 @@ pub struct WakePayload {
     pub has_selection: bool,
     pub selection_chars: usize,
     pub preserve_state: bool,
+    pub applied_height: f64,
+    pub initial_root: Option<RootQueryResponse>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HiddenResetPayload {
+    pub initial_root: RootQueryResponse,
+    pub applied_height: f64,
+    pub layout_size: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1114,34 +1123,31 @@ impl BeckDaemon {
             .map(|s| s.flush_prebuffer())
             .unwrap_or_default();
 
-        let target_height = if preserve_state {
+        let keep_existing_view = preserve_state || !self.db.is_onboarding_completed();
+        let initial_root = if keep_existing_view {
+            None
+        } else {
+            Some(self.query_root(&prebuffered))
+        };
+
+        let target_height = if keep_existing_view {
             f64::from_bits(
                 self.last_panel_height
                     .load(std::sync::atomic::Ordering::Relaxed),
             )
+            .clamp(preset.min_height, preset.max_height)
+            .round()
+        } else if let Some(ref root) = initial_root {
+            let rows = if !root.items.is_empty() {
+                root.items.len().min(8)
+            } else {
+                root.fallback_rows.len()
+            };
+            preset.root_height_for(rows, root.calc.is_some())
         } else {
             preset.max_height
         };
-
-        let handle_ui = app_handle.clone();
-        let _ = app_handle.run_on_main_thread(move || {
-            if let Some(win) = handle_ui.get_webview_window("main") {
-                if let Ok(ns_win) = win.ns_window() {
-                    unsafe {
-                        beck_platform::panel::reposition_panel_for_preset(
-                            ns_win,
-                            preset,
-                            target_height,
-                        );
-                        beck_platform::panel::show_panel_non_activating(ns_win);
-                    }
-                    let _ = win.set_focus();
-                } else {
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                }
-            }
-        });
+        self.record_panel_height(target_height);
 
         let _ = app_handle.emit(
             "beck:wake",
@@ -1157,13 +1163,67 @@ impl BeckDaemon {
                 has_selection,
                 selection_chars,
                 preserve_state,
+                applied_height: target_height,
+                initial_root,
             },
         );
+
+        let handle_ui = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            if let Some(win) = handle_ui.get_webview_window("main") {
+                if let Ok(ns_win) = win.ns_window() {
+                    unsafe {
+                        beck_platform::panel::reposition_panel_for_preset(
+                            ns_win,
+                            preset,
+                            target_height,
+                        );
+                        beck_platform::panel::show_panel_non_activating(ns_win);
+                    }
+                } else {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
+        });
 
         // Throttled background pull for remote S3 incremental ops on panel wake (Section 4.4)
         self.trigger_wake_s3_sync(app_handle.clone());
         // Background freshness check for replaced/installed apps & icons
         self.spawn_wake_app_freshness_check(app_handle.clone());
+    }
+
+    /// Prepares the clean Root snapshot & exact target height for post-hide pre-reset.
+    fn prepare_hidden_reset(
+        &self,
+    ) -> Option<(beck_platform::panel::PanelSizePreset, HiddenResetPayload)> {
+        if !self.db.is_onboarding_completed() {
+            return None;
+        }
+        let layout_size = self
+            .workspace
+            .read()
+            .config
+            .general
+            .normalized_layout_size()
+            .to_string();
+        let preset = beck_platform::panel::PanelSizePreset::from_layout_size(&layout_size);
+        let initial_root = self.query_root("");
+        let rows = if !initial_root.items.is_empty() {
+            initial_root.items.len().min(8)
+        } else {
+            initial_root.fallback_rows.len()
+        };
+        let target_height = preset.root_height_for(rows, initial_root.calc.is_some());
+        self.record_panel_height(target_height);
+        Some((
+            preset,
+            HiddenResetPayload {
+                initial_root,
+                applied_height: target_height,
+                layout_size,
+            },
+        ))
     }
 
     /// Hides the panel with an explicit focus-handoff policy.
@@ -1178,16 +1238,27 @@ impl BeckDaemon {
         if let Some(ref tap) = *self.event_tap_state.read() {
             tap.set_panel_visible(false);
         }
+        let hidden_reset = self.prepare_hidden_reset();
         let handle_ui = app_handle.clone();
         let _ = app_handle.run_on_main_thread(move || {
             if let Some(win) = handle_ui.get_webview_window("main") {
                 if let Ok(ns_win) = win.ns_window() {
                     unsafe {
                         beck_platform::panel::hide_panel_with_policy(ns_win, policy);
+                        if let Some((preset, ref payload)) = hidden_reset {
+                            beck_platform::panel::reposition_panel_for_preset(
+                                ns_win,
+                                preset,
+                                payload.applied_height,
+                            );
+                        }
                     }
                 } else {
                     let _ = win.hide();
                 }
+            }
+            if let Some((_, payload)) = hidden_reset {
+                let _ = handle_ui.emit("beck:hidden", payload);
             }
         });
     }
@@ -1218,6 +1289,7 @@ impl BeckDaemon {
         if let Some(ref tap) = *self.event_tap_state.read() {
             tap.set_panel_visible(false);
         }
+        let hidden_reset = self.prepare_hidden_reset();
         let handle_ui = app_handle.clone();
         let _ = app_handle.run_on_main_thread(move || {
             if let Some(bid) = target_bundle_id.as_deref() {
@@ -1232,12 +1304,22 @@ impl BeckDaemon {
                             ns_win,
                             beck_platform::panel::HideFocusPolicy::YieldFocus,
                         );
+                        if let Some((preset, ref payload)) = hidden_reset {
+                            beck_platform::panel::reposition_panel_for_preset(
+                                ns_win,
+                                preset,
+                                payload.applied_height,
+                            );
+                        }
                     }
                 } else {
                     let _ = win.hide();
                 }
             }
             launch();
+            if let Some((_, payload)) = hidden_reset {
+                let _ = handle_ui.emit("beck:hidden", payload);
+            }
         });
     }
 

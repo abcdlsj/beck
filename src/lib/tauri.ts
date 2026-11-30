@@ -4,6 +4,7 @@ import type {
   BootstrapState,
   ExecuteResponse,
   FooterFeedbackEvent,
+  HiddenResetPayload,
   RootQueryResponse,
   SecondaryAction,
   SettingsPatch,
@@ -141,6 +142,10 @@ export function onUpdaterStatus(cb: (status: UpdateStatus) => void): Promise<Unl
 
 export function onWake(cb: (payload: WakePayload) => void): Promise<UnlistenFn> {
   return listen<WakePayload>('beck:wake', (ev) => cb(ev.payload));
+}
+
+export function onHidden(cb: (payload: HiddenResetPayload) => void): Promise<UnlistenFn> {
+  return listen<HiddenResetPayload>('beck:hidden', (ev) => cb(ev.payload));
 }
 
 export function onStream(cb: (ev: StreamEvent) => void): Promise<UnlistenFn> {
