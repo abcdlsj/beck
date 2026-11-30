@@ -2484,6 +2484,12 @@ impl BeckDaemon {
                                 danger: false,
                             });
                             actions.push(SecondaryAction {
+                                id: "force_quit".into(),
+                                title: "Force Quit".into(),
+                                shortcut: None,
+                                danger: true,
+                            });
+                            actions.push(SecondaryAction {
                                 id: "uninstall_app".into(),
                                 title: "Uninstall Application…".into(),
                                 shortcut: Some("⌘⌫".into()),

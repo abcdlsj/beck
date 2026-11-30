@@ -528,6 +528,21 @@ async fn execute_secondary_action(
             }
             Err("Directory unavailable".into())
         }
+        "force_quit" => {
+            if let Some(entry) = daemon.search.read().get_entry(&item_id).cloned()
+                && let CatalogPayload::App(app_info) = entry.payload
+            {
+                let count = daemon
+                    .platform
+                    .force_quit_application(app_info.bundle_id.as_deref(), &app_info.path)
+                    .map_err(|e| e.to_string())?;
+                if count == 0 {
+                    return Ok(format!("{} is not running", app_info.name));
+                }
+                return Ok(format!("Force quit {}", app_info.name));
+            }
+            Err("App not found".into())
+        }
         "open_source" => {
             let path = if source == "snippets" {
                 daemon

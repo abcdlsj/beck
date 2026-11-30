@@ -161,6 +161,83 @@ pub fn discover_applications(icon_cache_dir: &Path) -> Result<Vec<AppInfo>> {
     Ok(apps)
 }
 
+/// Force-terminates all running instances of the macOS application matching `bundle_id`
+/// or `app_path` (canonicalized fallback for bundles without `CFBundleIdentifier`).
+/// Returns the number of running instances terminated.
+#[cfg(target_os = "macos")]
+pub fn force_quit_application(bundle_id: Option<&str>, app_path: &Path) -> Result<usize> {
+    use objc2::rc::autoreleasepool;
+    use objc2_app_kit::NSWorkspace;
+
+    let target_canon = fs::canonicalize(app_path).ok();
+    let mut terminated = 0usize;
+    let mut seen_pids = HashSet::new();
+
+    autoreleasepool(|_| -> Result<()> {
+        let running = NSWorkspace::sharedWorkspace().runningApplications();
+        for app in running.iter() {
+            if app.isTerminated() {
+                continue;
+            }
+            let matched_bid = bundle_id
+                .filter(|s| !s.is_empty())
+                .zip(app.bundleIdentifier())
+                .is_some_and(|(want, got)| got.to_string() == want);
+
+            let matched_path = !matched_bid
+                && app.bundleURL().and_then(|u| u.path()).is_some_and(|p| {
+                    let p_buf = PathBuf::from(p.to_string());
+                    if p_buf == app_path {
+                        return true;
+                    }
+                    if let Some(ref want_canon) = target_canon {
+                        if p_buf == *want_canon {
+                            return true;
+                        }
+                        if let Ok(got_canon) = fs::canonicalize(&p_buf) {
+                            return got_canon == *want_canon;
+                        }
+                    }
+                    false
+                });
+
+            if !matched_bid && !matched_path {
+                continue;
+            }
+
+            let pid = app.processIdentifier();
+            if pid <= 0 || !seen_pids.insert(pid) {
+                continue;
+            }
+
+            if app.forceTerminate() {
+                terminated += 1;
+                continue;
+            }
+
+            let rc = unsafe { libc::kill(pid, libc::SIGKILL) };
+            if rc == 0 {
+                terminated += 1;
+            } else {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::ESRCH) {
+                    terminated += 1;
+                } else {
+                    return Err(anyhow::anyhow!("SIGKILL failed for pid {pid}: {err}"));
+                }
+            }
+        }
+        Ok(())
+    })?;
+
+    Ok(terminated)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn force_quit_application(_bundle_id: Option<&str>, _app_path: &Path) -> Result<usize> {
+    Ok(0)
+}
+
 fn collect_standard_app_paths() -> (Vec<PathBuf>, HashSet<PathBuf>) {
     let mut candidates: Vec<PathBuf> = Vec::new();
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
@@ -1049,5 +1126,15 @@ mod tests {
         assert!(px[0] > 180 && px[1] > 150 && px[2] < 80, "expected yellow pixel, got {px:?}");
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn force_quit_returns_zero_for_non_running_bundle() {
+        let count = force_quit_application(
+            Some("dev.beck.nonexistent.test.bundle"),
+            Path::new("/Applications/NonExistentBeckTestApp.app"),
+        )
+        .expect("force_quit_application should not fail for non-running app");
+        assert_eq!(count, 0);
     }
 }

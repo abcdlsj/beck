@@ -236,6 +236,7 @@ pub trait PlatformApi: Send + Sync {
     fn terminate_process(&self, pid: i32, force: bool) -> Result<()>;
     fn discover_applications(&self, icon_cache_dir: &std::path::Path) -> Result<Vec<AppInfo>>;
     fn launch_application(&self, path: &std::path::Path) -> Result<()>;
+    fn force_quit_application(&self, bundle_id: Option<&str>, path: &std::path::Path) -> Result<usize>;
     fn reveal_in_finder(&self, path: &std::path::Path) -> Result<()>;
     fn open_url(&self, url: &str) -> Result<()>;
     fn open_in_terminal(&self, dir: &std::path::Path) -> Result<()>;

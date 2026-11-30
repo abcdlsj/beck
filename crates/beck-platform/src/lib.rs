@@ -109,6 +109,10 @@ impl PlatformApi for MacPlatform {
         Ok(())
     }
 
+    fn force_quit_application(&self, bundle_id: Option<&str>, path: &Path) -> Result<usize> {
+        apps::force_quit_application(bundle_id, path)
+    }
+
     fn reveal_in_finder(&self, path: &Path) -> Result<()> {
         #[cfg(target_os = "macos")]
         {
