@@ -111,9 +111,10 @@ mod mac {
         }
     }
 
-    /// Cooperatively yields macOS 14+ activation permission from Beck to a target bundle ID
-    /// (preferring the live `NSRunningApplication` when already running, or yielding by bundle ID
-    /// for cold launches such as apps that defer showing their first window).
+    /// Cooperatively yields macOS 14+ activation permission from Beck to a target bundle ID.
+    /// Yields to every non-terminated live `NSRunningApplication` AND also yields by bundle ID
+    /// so a cold launch (or a freshly spawned process replacing a terminating PID) still receives
+    /// activation permission.
     ///
     /// # Safety
     /// Must be called on the macOS main thread.
@@ -130,7 +131,6 @@ mod mac {
                 unsafe {
                     yield_activation_to_running_app(mtm, &app);
                 }
-                return;
             }
         }
         let ns_app = NSApplication::sharedApplication(mtm);
