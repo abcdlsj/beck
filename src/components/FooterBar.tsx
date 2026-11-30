@@ -1,6 +1,7 @@
 import { Show } from 'solid-js';
 import type { UpdateStatus, ViewMode } from '../types/ipc';
 import { t } from '../lib/i18n';
+import { Keycap } from './Keycap';
 import { UpdatePill } from './UpdatePill';
 
 interface FooterBarProps {
@@ -74,7 +75,7 @@ export function FooterBar(props: FooterBarProps) {
             onClick={() => props.onRetry?.()}
           >
             <span>{t().common.retry}</span>
-            <span class="keycap">⌘R</span>
+            <Keycap value="⌘R" />
           </button>
         </Show>
 
@@ -89,7 +90,7 @@ export function FooterBar(props: FooterBarProps) {
               onClick={() => props.onPrimary?.()}
             >
               <span>{label()}</span>
-              <span class="keycap">{props.primaryKeycap ?? '↵'}</span>
+              <Keycap value={props.primaryKeycap ?? '↵'} />
             </button>
           )}
         </Show>
@@ -105,7 +106,7 @@ export function FooterBar(props: FooterBarProps) {
               onClick={() => props.onSecondary?.()}
             >
               <span>{label()}</span>
-              <span class="keycap">{props.secondaryKeycap ?? '⌘↵'}</span>
+              <Keycap value={props.secondaryKeycap ?? '⌘↵'} />
             </button>
           )}
         </Show>
@@ -120,7 +121,7 @@ export function FooterBar(props: FooterBarProps) {
             onClick={() => props.onToggleActions?.()}
           >
             <span>{t().common.actions}</span>
-            <span class="keycap">⌘K</span>
+            <Keycap value="⌘K" />
           </button>
         </Show>
       </div>

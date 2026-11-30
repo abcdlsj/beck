@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount }
 import type { SecondaryAction } from '../types/ipc';
 import { createPointerMoveGuard, createScrollIndicator, isImeComposing } from '../lib/ui';
 import { t } from '../lib/i18n';
+import { Keycap } from './Keycap';
 
 interface ActionPopoverProps {
   open: boolean;
@@ -169,10 +170,10 @@ export function ActionPopover(props: ActionPopoverProps) {
               />
               <div class="alias-prompt-hint">
                 <span>
-                  <span class="keycap">↵</span> {t().common.save}
+                  <Keycap value="↵" /> {t().common.save}
                 </span>
                 <span>
-                  <span class="keycap">⎋</span> {t().common.back}
+                  <Keycap value="⎋" /> {t().common.back}
                 </span>
               </div>
             </div>
@@ -216,7 +217,7 @@ export function ActionPopover(props: ActionPopoverProps) {
                   >
                     <span class="action-popover-title">{act.title}</span>
                     <Show when={act.shortcut}>
-                      {(sc) => <span class="keycap">{sc()}</span>}
+                      {(sc) => <Keycap value={sc()} />}
                     </Show>
                   </div>
                 )}

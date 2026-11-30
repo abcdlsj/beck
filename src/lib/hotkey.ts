@@ -1,3 +1,33 @@
+const MODIFIER_GLYPHS = new Set(['⌘', '⌥', '⌃', '⇧']);
+
+/**
+ * Splits a shortcut chord like `⌘⇧C`, `⌘⌫`, or `⌘ Space` into individual keycap tokens.
+ * Plain text labels (e.g. `left`, `;date`, `EN`) stay intact as a single token.
+ */
+export function tokenizeShortcut(shortcut: string): string[] {
+  const trimmed = shortcut.trim();
+  if (!trimmed) return [];
+  const chars = Array.from(trimmed);
+  if (!MODIFIER_GLYPHS.has(chars[0])) {
+    return [trimmed];
+  }
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < chars.length) {
+    const ch = chars[i];
+    if (MODIFIER_GLYPHS.has(ch)) {
+      tokens.push(ch);
+      i += 1;
+      while (i < chars.length && chars[i] === ' ') i += 1;
+    } else {
+      break;
+    }
+  }
+  const rest = chars.slice(i).join('').trim();
+  if (rest) tokens.push(rest);
+  return tokens;
+}
+
 export function formatHotkeyDisplay(spec: string): string {
   return spec
     .split('+')

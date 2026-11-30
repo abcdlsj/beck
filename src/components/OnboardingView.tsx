@@ -12,6 +12,7 @@ import {
   keyEventToSpec,
 } from '../lib/hotkey';
 import { languagePref, locale, t } from '../lib/i18n';
+import { Keycap } from './Keycap';
 
 export const ONBOARDING_STEP_COUNT = 4;
 
@@ -248,7 +249,7 @@ export function OnboardingView(props: OnboardingViewProps) {
           <div class="onboarding-card">
             <div class="onboarding-card-head">
               <span class="onboarding-card-title">{t().onboarding.permCards[0].title}</span>
-              <span class="keycap">{formatHotkeyDisplay(props.settings.hotkey)}</span>
+              <Keycap value={formatHotkeyDisplay(props.settings.hotkey)} />
             </div>
             <div class="onboarding-card-desc">{t().onboarding.permCards[0].desc}</div>
           </div>
@@ -256,7 +257,7 @@ export function OnboardingView(props: OnboardingViewProps) {
           <div class="onboarding-card">
             <div class="onboarding-card-head">
               <span class="onboarding-card-title">{t().onboarding.permCards[1].title}</span>
-              <span class="keycap">⌘↵</span>
+              <Keycap value="⌘↵" />
             </div>
             <div class="onboarding-card-desc">{t().onboarding.permCards[1].desc}</div>
           </div>
@@ -264,7 +265,7 @@ export function OnboardingView(props: OnboardingViewProps) {
           <div class="onboarding-card">
             <div class="onboarding-card-head">
               <span class="onboarding-card-title">{t().onboarding.permCards[2].title}</span>
-              <span class="keycap">{t().onboarding.permCards[2].keycap}</span>
+              <Keycap value={t().onboarding.permCards[2].keycap ?? ''} />
             </div>
             <div class="onboarding-card-desc">{t().onboarding.permCards[2].desc}</div>
           </div>
@@ -272,7 +273,7 @@ export function OnboardingView(props: OnboardingViewProps) {
           <div class="onboarding-card">
             <div class="onboarding-card-head">
               <span class="onboarding-card-title">{t().onboarding.permCards[3].title}</span>
-              <span class="keycap">{t().onboarding.permCards[3].keycap}</span>
+              <Keycap value={t().onboarding.permCards[3].keycap ?? ''} />
             </div>
             <div class="onboarding-card-desc">{t().onboarding.permCards[3].desc}</div>
           </div>
@@ -281,7 +282,7 @@ export function OnboardingView(props: OnboardingViewProps) {
         <div class="onboarding-tip-row">
           <span>
             {t().onboarding.permTipSpotlightPrefix}{' '}
-            <span class="keycap">⌘ Space</span>
+            <Keycap value="⌘ Space" />
             {t().onboarding.permTipSpotlightSuffix}
           </span>
           <button
@@ -430,7 +431,7 @@ export function OnboardingView(props: OnboardingViewProps) {
 
         <div class="onboarding-tip-row">
           <span>
-            {t().onboarding.prefFooterTipPrefix} <span class="keycap">⌘,</span>{' '}
+            {t().onboarding.prefFooterTipPrefix} <Keycap value="⌘," />{' '}
             {t().onboarding.prefFooterTipSuffix}
           </span>
         </div>
@@ -442,7 +443,7 @@ export function OnboardingView(props: OnboardingViewProps) {
           <div class="onboarding-title">{t().onboarding.guideTitle}</div>
           <div class="onboarding-subtitle">
             {t().onboarding.guideSubtitlePrefix}{' '}
-            <span class="keycap">{formatHotkeyDisplay(props.settings.hotkey)}</span>{' '}
+            <Keycap value={formatHotkeyDisplay(props.settings.hotkey)} />{' '}
             {t().onboarding.guideSubtitleSuffix}
           </div>
         </div>
@@ -453,7 +454,7 @@ export function OnboardingView(props: OnboardingViewProps) {
               <div class="onboarding-card">
                 <div class="onboarding-card-head">
                   <span class="onboarding-card-title">{card.title}</span>
-                  <span class="keycap">{card.keycap}</span>
+                  <Keycap value={card.keycap} />
                 </div>
                 <div class="onboarding-card-desc">{card.desc}</div>
               </div>
@@ -465,7 +466,7 @@ export function OnboardingView(props: OnboardingViewProps) {
           <For each={t().onboarding.shortcuts}>
             {(sc) => (
               <span class="onboarding-shortcut-item">
-                <span class="keycap">{sc.key}</span> {sc.label}
+                <Keycap value={sc.key} /> {sc.label}
               </span>
             )}
           </For>

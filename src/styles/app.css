@@ -267,7 +267,7 @@
 }
 
 .row-confirm-badge {
-  font-family: var(--font-mono);
+  font-family: var(--font-keycap);
   font-size: var(--fs-meta);
   line-height: 15px;
   padding: 1px 6px;
@@ -384,13 +384,16 @@
 }
 
 .row-cmd-index {
-  font-family: var(--font-mono);
+  font-family: var(--font-keycap);
   font-size: 11px;
-  line-height: 16px;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  font-weight: 500;
   padding: 0 5px;
   height: 18px;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   border-radius: 4px;
   background: var(--surface-slot);
   border: 0.5px solid var(--border-keycap);
@@ -1151,15 +1154,25 @@
   justify-content: center;
   height: var(--keycap-h);
   min-width: var(--keycap-h);
-  padding: 0 5px;
+  padding: 0 4.5px;
   border-radius: 4px;
   background: var(--surface-slot);
   border: 0.5px solid var(--border-keycap);
-  font-family: var(--font-mono);
-  font-size: var(--fs-meta);
-  line-height: 14px;
+  font-family: var(--font-keycap);
+  font-size: calc(var(--fs-meta) - 0.5px);
+  line-height: 1;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
   color: var(--text-secondary);
+}
+
+.keycap-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
 }
 
 /* ⌘K Secondary Action Popover — anchored bottom-right 6px above footer, 240x220 max (Section 6.5) */
@@ -1431,9 +1444,10 @@
   background: var(--surface-slot);
   border: 0.5px solid var(--border-keycap);
   color: var(--text-primary);
-  font-family: var(--font-mono);
+  font-family: var(--font-keycap);
   font-size: var(--fs-sub);
-  font-weight: 400;
+  font-weight: 500;
+  letter-spacing: 0.02em;
   cursor: pointer;
   flex-shrink: 0;
 }
