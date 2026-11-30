@@ -6,6 +6,7 @@ pub mod catalog;
 pub mod color;
 pub mod config;
 pub mod db;
+pub mod debounce;
 pub mod hlc;
 pub mod paths;
 pub mod pinyin;

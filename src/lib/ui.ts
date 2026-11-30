@@ -59,3 +59,54 @@ export function createScrollIndicator() {
     },
   };
 }
+
+/** Trailing-edge debouncer with immediate flush and cancel controls. */
+export function createDebouncer(delayMs: number) {
+  let timer: number | undefined;
+
+  return {
+    schedule(fn: () => void) {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        fn();
+      }, delayMs);
+    },
+    flush(fn: () => void) {
+      window.clearTimeout(timer);
+      timer = undefined;
+      fn();
+    },
+    cancel() {
+      window.clearTimeout(timer);
+      timer = undefined;
+    },
+  };
+}
+
+/**
+ * Coalesces high-frequency events (such as streaming script items) into at most one
+ * trailing execution per `intervalMs`, always running the most recent callback.
+ */
+export function createCoalescedScheduler(intervalMs: number) {
+  let timer: number | undefined;
+  let pending: (() => void) | undefined;
+
+  return {
+    schedule(fn: () => void) {
+      pending = fn;
+      if (timer !== undefined) return;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        const run = pending;
+        pending = undefined;
+        run?.();
+      }, intervalMs);
+    },
+    cancel() {
+      window.clearTimeout(timer);
+      timer = undefined;
+      pending = undefined;
+    },
+  };
+}

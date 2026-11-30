@@ -5,6 +5,7 @@ import {
   createSignal,
   onCleanup,
   onMount,
+  untrack,
 } from 'solid-js';
 import {
   api,
@@ -14,7 +15,11 @@ import {
   onStream,
   onWake,
 } from './lib/tauri';
-import { isImeComposing } from './lib/ui';
+import {
+  createCoalescedScheduler,
+  createDebouncer,
+  isImeComposing,
+} from './lib/ui';
 import { localizeProjectedItem, setLanguagePref, t } from './lib/i18n';
 import type {
   CalcResult,
@@ -321,6 +326,12 @@ export default function App() {
 
   // Query split items (clipboard / snippets / script)
   let splitQuerySeq = 0;
+  let splitPreviewSeq = 0;
+  const splitQueryDebouncer = createDebouncer(90);
+  const splitPreviewDebouncer = createDebouncer(70);
+  const uninstPlanDebouncer = createDebouncer(150);
+  const scriptRefreshScheduler = createCoalescedScheduler(50);
+
   const runSplitQuery = async (
     source: string,
     q: string,
@@ -340,10 +351,9 @@ export default function App() {
           ? Math.min(prevIdx, items.length - 1)
           : 0;
       setSplitIdx(nextIdx);
-      if (items[nextIdx]) {
-        const prev = await api.getSplitPreview(source, items[nextIdx].id);
-        if (seq === splitQuerySeq) setSplitPreview(prev);
-      } else {
+      if (!items[nextIdx]) {
+        splitPreviewDebouncer.cancel();
+        ++splitPreviewSeq;
         setSplitPreview(null);
       }
     } catch (err) {
@@ -353,26 +363,50 @@ export default function App() {
 
   const applyClipFilter = (kind: ClipboardFilterKind) => {
     setClipFilter(kind);
-    void runSplitQuery('clipboard', splitQuery(), false, kind);
+    splitQueryDebouncer.flush(() => {
+      void runSplitQuery('clipboard', splitQuery(), false, kind);
+    });
     queueMicrotask(() => headerInputEl?.focus());
   };
 
-  // Fetch preview whenever split selection index changes
+  // Fetch preview whenever split selection index or item list changes (debounced during rapid navigation)
   createEffect(() => {
-    if (mode() !== 'split') return;
+    if (mode() !== 'split') {
+      splitPreviewDebouncer.cancel();
+      return;
+    }
     const items = splitItems();
     const idx = splitIdx();
     const item = items[idx];
     if (!item) {
+      splitPreviewDebouncer.cancel();
+      ++splitPreviewSeq;
       setSplitPreview(null);
       return;
     }
     const src = splitSource();
-    void api.getSplitPreview(src, item.id).then((prev) => {
-      if (splitItems()[splitIdx()]?.id === item.id) {
-        setSplitPreview(prev);
-      }
-    });
+    const targetId = item.id;
+    const fetchNow = () => {
+      const reqSeq = ++splitPreviewSeq;
+      void api
+        .getSplitPreview(src, targetId)
+        .then((prev) => {
+          if (reqSeq !== splitPreviewSeq) return;
+          if (mode() === 'split' && splitItems()[splitIdx()]?.id === targetId) {
+            setSplitPreview(prev);
+          }
+        })
+        .catch(() => {
+          // ignore transient preview errors during fast navigation
+        });
+    };
+
+    // Load immediately when opening into an empty preview; debounce while scrolling between items
+    if (untrack(splitPreview) === null) {
+      splitPreviewDebouncer.flush(fetchNow);
+    } else {
+      splitPreviewDebouncer.schedule(fetchNow);
+    }
   });
 
   const hideWithFade = () => {
@@ -394,6 +428,10 @@ export default function App() {
         }
         break;
       case 'enter_split_inspector':
+        splitQueryDebouncer.cancel();
+        splitPreviewDebouncer.cancel();
+        scriptRefreshScheduler.cancel();
+        setSplitPreview(null);
         setSavedRootQuery(rootQuery());
         setSplitSource(res.source);
         setSplitTitle(res.title);
@@ -613,7 +651,11 @@ export default function App() {
   };
 
   let uninstPlanSeq = 0;
-  const loadUninstallPlan = async (appId: string) => {
+  let uninstSearchSeq = 0;
+  const loadUninstallPlan = async (appId: string, force = false) => {
+    if (!force && !uninstLoading() && uninstPlan()?.app_id === appId) {
+      return;
+    }
     const seq = ++uninstPlanSeq;
     setUninstLoading(true);
     setUninstConfirmArmed(false);
@@ -635,9 +677,32 @@ export default function App() {
     }
   };
 
-  const runUninstallSearch = async (q: string, focusAppId?: string | null) => {
+  const scheduleUninstallPlan = (appId: string, immediate = false, force = false) => {
+    setUninstConfirmArmed(false);
+    if (!force && !uninstLoading() && uninstPlan()?.app_id === appId) {
+      uninstPlanDebouncer.cancel();
+      return;
+    }
+    const run = () => {
+      void loadUninstallPlan(appId, force);
+    };
+    if (immediate) {
+      uninstPlanDebouncer.flush(run);
+    } else {
+      uninstPlanDebouncer.schedule(run);
+    }
+  };
+
+  const runUninstallSearch = async (
+    q: string,
+    focusAppId?: string | null,
+    immediatePlan = false,
+    forcePlan = false,
+  ) => {
+    const seq = ++uninstSearchSeq;
     try {
       const rows = await api.listUninstallableApps(q);
+      if (seq !== uninstSearchSeq) return;
       setUninstApps(rows);
       let idx = 0;
       if (focusAppId) {
@@ -647,22 +712,27 @@ export default function App() {
       }
       setUninstIdx(idx);
       if (rows[idx]) {
-        void loadUninstallPlan(rows[idx].id);
+        scheduleUninstallPlan(rows[idx].id, immediatePlan, forcePlan);
       } else {
+        uninstPlanDebouncer.cancel();
+        ++uninstPlanSeq;
+        setUninstLoading(false);
         setUninstPlan(null);
       }
     } catch (err) {
-      showFeedback(String(err), true);
+      if (seq === uninstSearchSeq) showFeedback(String(err), true);
     }
   };
 
   const openUninstallView = async (focusAppId: string | null) => {
+    uninstPlanDebouncer.cancel();
+    setUninstPlan(null);
     setSavedRootQuery(rootQuery());
     setPopoverOpen(false);
     setUninstQuery('');
     setUninstConfirmArmed(false);
     setMode('uninstall');
-    await runUninstallSearch('', focusAppId);
+    await runUninstallSearch('', focusAppId, true, true);
     queueMicrotask(() => headerInputEl?.focus());
   };
 
@@ -700,7 +770,7 @@ export default function App() {
       } else {
         showFeedback(`Moved ${res.trashed_count} items to Trash (${res.freed_size_label})`);
       }
-      await runUninstallSearch(uninstQuery());
+      await runUninstallSearch(uninstQuery(), null, true, true);
     } catch (err) {
       showFeedback(String(err), true);
     } finally {
@@ -915,6 +985,10 @@ export default function App() {
   };
 
   const exitSubViewToRoot = () => {
+    splitQueryDebouncer.cancel();
+    splitPreviewDebouncer.cancel();
+    uninstPlanDebouncer.cancel();
+    scriptRefreshScheduler.cancel();
     const prevQuery = savedRootQuery();
     setUninstConfirmArmed(false);
     setMode('root');
@@ -958,7 +1032,9 @@ export default function App() {
     if (mode() === 'split' && splitSource() === 'clipboard') {
       if (splitQuery().length > 0) {
         setSplitQuery('');
-        void runSplitQuery('clipboard', '');
+        splitQueryDebouncer.flush(() => {
+          void runSplitQuery('clipboard', '');
+        });
         return;
       }
       if (clipFilter() !== 'all') {
@@ -1232,12 +1308,12 @@ export default function App() {
         e.preventDefault();
         const next = (uninstIdx() + 1) % rows.length;
         setUninstIdx(next);
-        void loadUninstallPlan(rows[next].id);
+        scheduleUninstallPlan(rows[next].id, false);
       } else if (isUp && rows.length > 0) {
         e.preventDefault();
         const next = (uninstIdx() - 1 + rows.length) % rows.length;
         setUninstIdx(next);
-        void loadUninstallPlan(rows[next].id);
+        scheduleUninstallPlan(rows[next].id, false);
       } else if (e.key === 'Enter' && e.metaKey) {
         e.preventDefault();
         void handleUninstallConfirm();
@@ -1344,6 +1420,10 @@ export default function App() {
         return;
       }
 
+      splitQueryDebouncer.cancel();
+      splitPreviewDebouncer.cancel();
+      uninstPlanDebouncer.cancel();
+      scriptRefreshScheduler.cancel();
       setPopoverOpen(false);
       setUninstConfirmArmed(false);
       setArmedConfirmId(null);
@@ -1384,7 +1464,11 @@ export default function App() {
     const unStream = await onStream((ev) => {
       if (ev.type === 'script_item') {
         if (mode() === 'split' && splitSource() === 'script') {
-          void runSplitQuery('script', splitQuery(), true);
+          scriptRefreshScheduler.schedule(() => {
+            if (mode() === 'split' && splitSource() === 'script') {
+              void runSplitQuery('script', splitQuery(), true);
+            }
+          });
         }
         return;
       }
@@ -1526,6 +1610,10 @@ export default function App() {
       window.clearTimeout(feedbackTimer);
       window.clearTimeout(cmdHoldTimer);
       window.clearTimeout(wakeAnimTimer);
+      splitQueryDebouncer.cancel();
+      splitPreviewDebouncer.cancel();
+      uninstPlanDebouncer.cancel();
+      scriptRefreshScheduler.cancel();
       unWake();
       unCatalog();
       unClipboard();
@@ -1877,7 +1965,16 @@ export default function App() {
         onQueryChange={(val) => {
           if (mode() === 'split') {
             setSplitQuery(val);
-            void runSplitQuery(splitSource(), val);
+            const src = splitSource();
+            if (src === 'clipboard' && val.trim().length > 0) {
+              splitQueryDebouncer.schedule(() => {
+                void runSplitQuery(src, val);
+              });
+            } else {
+              splitQueryDebouncer.flush(() => {
+                void runSplitQuery(src, val);
+              });
+            }
           } else if (mode() === 'uninstall') {
             setUninstQuery(val);
             void runUninstallSearch(val);
@@ -2019,7 +2116,7 @@ export default function App() {
             onSelectApp={(idx) => {
               setUninstIdx(idx);
               const row = uninstApps()[idx];
-              if (row) void loadUninstallPlan(row.id);
+              if (row) scheduleUninstallPlan(row.id, true);
             }}
             onTogglePath={(path) => {
               setUninstConfirmArmed(false);

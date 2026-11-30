@@ -1,14 +1,13 @@
 use anyhow::Result;
+use beck_core::debounce::TrailingDebouncer;
 use beck_core::platform_api::AppInfo;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use parking_lot::{Condvar, Mutex};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 const WATCH_DEBOUNCE_QUIET: Duration = Duration::from_millis(600);
 const WATCH_DEBOUNCE_MAX_WAIT: Duration = Duration::from_millis(3000);
@@ -786,94 +785,6 @@ fn extract_icon_64px_png_macos(
     })
 }
 
-#[derive(Default)]
-struct DebounceState {
-    dirty: bool,
-    stopped: bool,
-    first_event: Option<Instant>,
-    last_event: Option<Instant>,
-}
-
-/// Trailing-edge debouncer with max-wait cap running on a dedicated background thread.
-/// Guarantees that delete-then-recreate app replacements always trigger a scan AFTER
-/// the replacement settles instead of dropping trailing events during a cooldown window.
-struct TrailingDebouncer {
-    state: Arc<(Mutex<DebounceState>, Condvar)>,
-    worker: Option<JoinHandle<()>>,
-}
-
-impl TrailingDebouncer {
-    fn new<F>(quiet: Duration, max_wait: Duration, on_fire: F) -> Self
-    where
-        F: Fn() + Send + Sync + 'static,
-    {
-        let state = Arc::new((Mutex::new(DebounceState::default()), Condvar::new()));
-        let worker_state = Arc::clone(&state);
-        let worker = std::thread::Builder::new()
-            .name("beck-app-watch-debounce".into())
-            .spawn(move || {
-                let (lock, cvar) = &*worker_state;
-                loop {
-                    let mut guard = lock.lock();
-                    while !guard.dirty && !guard.stopped {
-                        cvar.wait(&mut guard);
-                    }
-                    if guard.stopped {
-                        break;
-                    }
-                    let now = Instant::now();
-                    let quiet_deadline = guard.last_event.unwrap_or(now) + quiet;
-                    let max_deadline = guard.first_event.unwrap_or(now) + max_wait;
-                    let deadline = quiet_deadline.min(max_deadline);
-
-                    if now < deadline {
-                        cvar.wait_until(&mut guard, deadline);
-                        continue;
-                    }
-
-                    guard.dirty = false;
-                    guard.first_event = None;
-                    guard.last_event = None;
-                    drop(guard);
-
-                    on_fire();
-                }
-            })
-            .ok();
-
-        Self { state, worker }
-    }
-
-    fn trigger(&self) {
-        let (lock, cvar) = &*self.state;
-        let mut guard = lock.lock();
-        if guard.stopped {
-            return;
-        }
-        let now = Instant::now();
-        if !guard.dirty {
-            guard.first_event = Some(now);
-        }
-        guard.dirty = true;
-        guard.last_event = Some(now);
-        cvar.notify_one();
-    }
-}
-
-impl Drop for TrailingDebouncer {
-    fn drop(&mut self) {
-        let (lock, cvar) = &*self.state;
-        {
-            let mut guard = lock.lock();
-            guard.stopped = true;
-            cvar.notify_all();
-        }
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
 fn is_relevant_app_event(event: &Event) -> bool {
     if matches!(event.kind, EventKind::Access(_)) {
         return false;
@@ -894,7 +805,7 @@ fn is_relevant_app_event(event: &Event) -> bool {
 /// debouncing to auto-refresh the app catalog after installs, replacements, and in-place updates.
 pub struct AppDirectoryWatcher {
     _watcher: RecommendedWatcher,
-    _debouncer: Arc<TrailingDebouncer>,
+    _debouncer: Arc<TrailingDebouncer<()>>,
 }
 
 impl AppDirectoryWatcher {
@@ -902,10 +813,11 @@ impl AppDirectoryWatcher {
     where
         F: Fn() + Send + Sync + 'static,
     {
-        let debouncer = Arc::new(TrailingDebouncer::new(
+        let debouncer = Arc::new(TrailingDebouncer::<()>::new(
+            "beck-app-watch-debounce",
             WATCH_DEBOUNCE_QUIET,
             WATCH_DEBOUNCE_MAX_WAIT,
-            on_change,
+            move |()| on_change(),
         ));
         let debouncer_cb = Arc::clone(&debouncer);
 
@@ -942,6 +854,7 @@ impl AppDirectoryWatcher {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
 
     fn write_solid_png(path: &Path, rgba: [u8; 4]) {
         let img = image::RgbaImage::from_pixel(64, 64, image::Rgba(rgba));
@@ -1064,10 +977,11 @@ mod tests {
         let fires_cb = Arc::clone(&fires);
         let present_cb = Arc::clone(&present);
 
-        let debouncer = TrailingDebouncer::new(
+        let debouncer = TrailingDebouncer::<()>::new(
+            "test-app-debounce",
             Duration::from_millis(120),
             Duration::from_millis(1000),
-            move || {
+            move |()| {
                 fires_cb.fetch_add(1, Ordering::SeqCst);
                 if present_cb.load(Ordering::SeqCst) {
                     seen_cb.fetch_add(1, Ordering::SeqCst);

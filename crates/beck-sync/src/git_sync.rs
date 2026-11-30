@@ -1,5 +1,6 @@
 use anyhow::{Result, anyhow};
 use beck_core::config::GitSyncConfig;
+use beck_core::debounce::wait_debounced_after_trigger;
 use chrono::Utc;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -272,12 +273,9 @@ impl GitSyncDebouncer {
                 loop {
                     waiter.notified().await;
                     let debounce = cfg_p().debounce_secs.max(1);
-                    loop {
-                        tokio::select! {
-                            _ = waiter.notified() => continue,
-                            _ = tokio::time::sleep(Duration::from_secs(debounce)) => break,
-                        }
-                    }
+                    let quiet = Duration::from_secs(debounce);
+                    let max_wait = Duration::from_secs(debounce.saturating_mul(6).max(30));
+                    wait_debounced_after_trigger(&waiter, quiet, max_wait).await;
                     let cfg = cfg_p();
                     if !cfg.enabled {
                         continue;

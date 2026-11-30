@@ -1,13 +1,14 @@
+use crate::debounce::TrailingDebouncer;
 use crate::paths::BeckPaths;
 use anyhow::{Context, Result};
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -661,10 +662,55 @@ pub fn parse_frontmatter(raw: &str) -> (BTreeMap<String, String>, String) {
     }
 }
 
-/// Watches `~/.config/beck/` recursively and fires callback with 150ms coalescing on edits.
-/// The callback receives `affects_synced_files`: `false` when only machine-local `local.toml` changed.
+const CONFIG_WATCH_DEBOUNCE_QUIET: Duration = Duration::from_millis(180);
+const CONFIG_WATCH_DEBOUNCE_MAX_WAIT: Duration = Duration::from_millis(1000);
+
+fn is_ignorable_config_path(path: &Path) -> bool {
+    if path.components().any(|c| c.as_os_str() == ".git") {
+        return true;
+    }
+    if let Some(ext) = path.extension().and_then(|s| s.to_str())
+        && matches!(ext, "tmp" | "swp" | "swx")
+    {
+        return true;
+    }
+    if let Some(name) = path.file_name().and_then(|s| s.to_str())
+        && (name == ".DS_Store" || name.ends_with('~') || (name.starts_with('#') && name.ends_with('#')))
+    {
+        return true;
+    }
+    false
+}
+
+/// Classifies a filesystem event under `~/.config/beck/`.
+/// Returns `None` for read-only/ignorable events, or `Some(affects_synced_files)` where
+/// `false` means only machine-local `local.toml` changed.
+fn classify_config_event(ev: &Event) -> Option<bool> {
+    if matches!(ev.kind, EventKind::Access(_)) || ev.paths.is_empty() {
+        return None;
+    }
+    let relevant: Vec<&PathBuf> = ev
+        .paths
+        .iter()
+        .filter(|p| !is_ignorable_config_path(p))
+        .collect();
+    if relevant.is_empty() {
+        return None;
+    }
+    let is_local_only = relevant
+        .iter()
+        .all(|p| p.file_name().and_then(|s| s.to_str()) == Some("local.toml"));
+    Some(!is_local_only)
+}
+
+/// Watches `~/.config/beck/` recursively with trailing-edge debouncing so atomic saves
+/// and multi-file edits settle before reloading.
+/// The callback receives `affects_synced_files`: `false` only when every event in the
+/// coalesced burst touched machine-local `local.toml`.
 pub struct ConfigWatcher {
+    // Drop watcher before debouncer so no events arrive while the worker thread shuts down.
     _watcher: RecommendedWatcher,
+    _debouncer: Arc<TrailingDebouncer<bool>>,
 }
 
 impl ConfigWatcher {
@@ -672,32 +718,18 @@ impl ConfigWatcher {
     where
         F: Fn(bool) + Send + Sync + 'static,
     {
-        let on_change = Arc::new(on_change);
-        let last_fired = Arc::new(parking_lot::Mutex::new(
-            Instant::now() - Duration::from_secs(10),
+        let debouncer = Arc::new(TrailingDebouncer::<bool>::new(
+            "beck-config-watch-debounce",
+            CONFIG_WATCH_DEBOUNCE_QUIET,
+            CONFIG_WATCH_DEBOUNCE_MAX_WAIT,
+            on_change,
         ));
+        let debouncer_cb = Arc::clone(&debouncer);
         let mut watcher =
             notify::recommended_watcher(move |res: notify::Result<Event>| match res {
                 Ok(ev) => {
-                    if ev.paths.is_empty() {
-                        return;
-                    }
-                    // Ignore `.git` internal mutations and atomic-save `.tmp` files.
-                    let is_ignorable = ev.paths.iter().all(|p| {
-                        p.components().any(|c| c.as_os_str() == ".git")
-                            || p.extension().and_then(|s| s.to_str()) == Some("tmp")
-                    });
-                    if is_ignorable {
-                        return;
-                    }
-                    let is_local_only = ev.paths.iter().all(|p| {
-                        p.file_name().and_then(|s| s.to_str()) == Some("local.toml")
-                    });
-                    let mut last = last_fired.lock();
-                    if last.elapsed() >= Duration::from_millis(150) {
-                        *last = Instant::now();
-                        drop(last);
-                        on_change(!is_local_only);
+                    if let Some(affects_synced) = classify_config_event(&ev) {
+                        debouncer_cb.trigger_with(|synced| *synced |= affects_synced);
                     }
                 }
                 Err(err) => {
@@ -705,7 +737,10 @@ impl ConfigWatcher {
                 }
             })?;
         watcher.watch(config_dir, RecursiveMode::Recursive)?;
-        Ok(Self { _watcher: watcher })
+        Ok(Self {
+            _watcher: watcher,
+            _debouncer: debouncer,
+        })
     }
 }
 
@@ -760,5 +795,46 @@ mod tests {
         assert_eq!(overridden.config.clipboard.retention_days, 30);
 
         let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn config_event_classification_filters_noise_and_distinguishes_local_toml() {
+        use notify::event::{AccessKind, ModifyKind};
+
+        let access = Event {
+            kind: EventKind::Access(AccessKind::Read),
+            paths: vec![PathBuf::from("/tmp/config.toml")],
+            attrs: Default::default(),
+        };
+        assert_eq!(classify_config_event(&access), None);
+
+        let git_and_tmp = Event {
+            kind: EventKind::Modify(ModifyKind::Any),
+            paths: vec![
+                PathBuf::from("/tmp/.git/index.lock"),
+                PathBuf::from("/tmp/config.toml.tmp"),
+                PathBuf::from("/tmp/config.toml~"),
+                PathBuf::from("/tmp/.DS_Store"),
+            ],
+            attrs: Default::default(),
+        };
+        assert_eq!(classify_config_event(&git_and_tmp), None);
+
+        let local_only = Event {
+            kind: EventKind::Modify(ModifyKind::Any),
+            paths: vec![PathBuf::from("/tmp/local.toml")],
+            attrs: Default::default(),
+        };
+        assert_eq!(classify_config_event(&local_only), Some(false));
+
+        let mixed = Event {
+            kind: EventKind::Modify(ModifyKind::Any),
+            paths: vec![
+                PathBuf::from("/tmp/local.toml"),
+                PathBuf::from("/tmp/config.toml"),
+            ],
+            attrs: Default::default(),
+        };
+        assert_eq!(classify_config_event(&mixed), Some(true));
     }
 }

@@ -11,6 +11,7 @@ use beck_core::config::{
 use beck_core::db::{
     ClipboardEntry, ClipboardKind, StateDb, UsageEventInput, UsageStatsReport, format_bytes,
 };
+use beck_core::debounce::wait_debounced_after_trigger;
 use beck_core::paths::BeckPaths;
 use beck_core::pinyin::{SearchIndexText, ShuangpinScheme};
 use beck_core::platform_api::{
@@ -32,6 +33,71 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
+
+const PORT_SCAN_CACHE_TTL: std::time::Duration = std::time::Duration::from_millis(750);
+const POST_SYNC_WATCHER_COOLDOWN_MS: u64 = 2000;
+
+struct ConfigWatcherSuppressor {
+    active_syncs: std::sync::atomic::AtomicUsize,
+    until_ms: std::sync::atomic::AtomicU64,
+}
+
+impl ConfigWatcherSuppressor {
+    fn new() -> Self {
+        Self {
+            active_syncs: std::sync::atomic::AtomicUsize::new(0),
+            until_ms: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    fn begin(&self) {
+        self.active_syncs
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    fn end_with_cooldown(&self, cooldown_ms: u64) {
+        // Extend cooldown before decrementing active_syncs to avoid a brief unsuppressed gap.
+        self.extend_cooldown_ms(cooldown_ms);
+        let _ = self.active_syncs.fetch_update(
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+            |v| Some(v.saturating_sub(1)),
+        );
+    }
+
+    fn extend_cooldown_ms(&self, duration_ms: u64) {
+        let until = beck_core::hlc::current_unix_ms().saturating_add(duration_ms);
+        self.until_ms
+            .fetch_max(until, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    fn is_suppressed(&self) -> bool {
+        if self.active_syncs.load(std::sync::atomic::Ordering::Acquire) > 0 {
+            return true;
+        }
+        beck_core::hlc::current_unix_ms()
+            <= self.until_ms.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn guard(self: &Arc<Self>, cooldown_ms: u64) -> ConfigWatcherSuppressGuard {
+        self.begin();
+        ConfigWatcherSuppressGuard {
+            suppressor: Arc::clone(self),
+            cooldown_ms,
+        }
+    }
+}
+
+struct ConfigWatcherSuppressGuard {
+    suppressor: Arc<ConfigWatcherSuppressor>,
+    cooldown_ms: u64,
+}
+
+impl Drop for ConfigWatcherSuppressGuard {
+    fn drop(&mut self) {
+        self.suppressor.end_with_cooldown(self.cooldown_ms);
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BootstrapState {
@@ -254,6 +320,7 @@ pub struct BeckDaemon {
     pub context: RwLock<HarvestedContext>,
     pub clipboard_blacklist: Arc<RwLock<HashSet<String>>>,
     pub active_ports: RwLock<Vec<PortProcessInfo>>,
+    port_scan_cache: Mutex<Option<(std::time::Instant, Vec<PortProcessInfo>)>>,
     pub active_script_items: RwLock<Vec<ScriptListItem>>,
     pub last_prompt_input: RwLock<HashMap<String, String>>,
     pub event_tap_state: RwLock<Option<Arc<EventTapState>>>,
@@ -263,7 +330,7 @@ pub struct BeckDaemon {
     cached_s3_engine: RwLock<Option<Arc<S3SyncEngine>>>,
     s3_last_pull_at: Mutex<std::time::Instant>,
     s3_consecutive_failures: std::sync::atomic::AtomicU32,
-    git_suppress_watcher_until_ms: Arc<std::sync::atomic::AtomicU64>,
+    config_watcher_suppressor: Arc<ConfigWatcherSuppressor>,
     git_last_sync_ms: Mutex<Option<u64>>,
     git_last_error: Mutex<Option<String>>,
     s3_last_sync_ms: Mutex<Option<u64>>,
@@ -341,6 +408,7 @@ impl BeckDaemon {
             context: RwLock::new(HarvestedContext::default()),
             clipboard_blacklist: Arc::new(RwLock::new(blacklist)),
             active_ports: RwLock::new(Vec::new()),
+            port_scan_cache: Mutex::new(None),
             active_script_items: RwLock::new(Vec::new()),
             last_prompt_input: RwLock::new(HashMap::new()),
             event_tap_state: RwLock::new(None),
@@ -352,7 +420,7 @@ impl BeckDaemon {
                 std::time::Instant::now() - std::time::Duration::from_secs(3600),
             ),
             s3_consecutive_failures: std::sync::atomic::AtomicU32::new(0),
-            git_suppress_watcher_until_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            config_watcher_suppressor: Arc::new(ConfigWatcherSuppressor::new()),
             git_last_sync_ms: Mutex::new(None),
             git_last_error: Mutex::new(None),
             s3_last_sync_ms: Mutex::new(None),
@@ -425,40 +493,46 @@ impl BeckDaemon {
                     g
                 }),
                 move || {
-                    d_before.suppress_config_watcher(4000);
+                    d_before.config_watcher_suppressor.begin();
                 },
-                move |res: Result<GitSyncOutcome>, manual: bool| match res {
-                    Ok(out) => {
-                        *d_after.git_last_sync_ms.lock() = Some(beck_core::hlc::current_unix_ms());
-                        *d_after.git_last_error.lock() = None;
-                        if out.pulled {
-                            d_after.suppress_config_watcher(2000);
-                            let _ = d_after.reload_workspace_config();
-                            let _ = handle.emit("beck:catalog-updated", ());
+                move |res: Result<GitSyncOutcome>, manual: bool| {
+                    d_after
+                        .config_watcher_suppressor
+                        .end_with_cooldown(POST_SYNC_WATCHER_COOLDOWN_MS);
+                    match res {
+                        Ok(out) => {
+                            *d_after.git_last_sync_ms.lock() =
+                                Some(beck_core::hlc::current_unix_ms());
+                            *d_after.git_last_error.lock() = None;
+                            if out.pulled {
+                                d_after.suppress_config_watcher(POST_SYNC_WATCHER_COOLDOWN_MS);
+                                let _ = d_after.reload_workspace_config();
+                                let _ = handle.emit("beck:catalog-updated", ());
+                            }
+                            if manual || out.committed || out.pulled {
+                                let _ = handle.emit(
+                                    "beck:feedback",
+                                    FooterFeedbackEvent {
+                                        message: out.summary,
+                                        is_error: false,
+                                    },
+                                );
+                            }
                         }
-                        if manual || out.committed || out.pulled {
-                            let _ = handle.emit(
-                                "beck:feedback",
-                                FooterFeedbackEvent {
-                                    message: out.summary,
-                                    is_error: false,
-                                },
-                            );
-                        }
-                    }
-                    Err(err) => {
-                        let msg = err.to_string();
-                        *d_after.git_last_error.lock() = Some(msg.clone());
-                        if manual {
-                            let _ = handle.emit(
-                                "beck:feedback",
-                                FooterFeedbackEvent {
-                                    message: format!("Git sync: {msg}"),
-                                    is_error: true,
-                                },
-                            );
-                        } else {
-                            tracing::warn!("Background Git sync failed: {msg}");
+                        Err(err) => {
+                            let msg = err.to_string();
+                            *d_after.git_last_error.lock() = Some(msg.clone());
+                            if manual {
+                                let _ = handle.emit(
+                                    "beck:feedback",
+                                    FooterFeedbackEvent {
+                                        message: format!("Git sync: {msg}"),
+                                        is_error: true,
+                                    },
+                                );
+                            } else {
+                                tracing::warn!("Background Git sync failed: {msg}");
+                            }
                         }
                     }
                 },
@@ -481,12 +555,10 @@ impl BeckDaemon {
                         .s3
                         .push_debounce_secs
                         .max(1);
-                    loop {
-                        tokio::select! {
-                            _ = d_push.s3_push_notify.notified() => continue,
-                            _ = tokio::time::sleep(std::time::Duration::from_secs(debounce)) => break,
-                        }
-                    }
+                    let quiet = std::time::Duration::from_secs(debounce);
+                    let max_wait =
+                        std::time::Duration::from_secs(debounce.saturating_mul(6).max(30));
+                    wait_debounced_after_trigger(&d_push.s3_push_notify, quiet, max_wait).await;
                     if d_push.sync_mode() != SyncMode::S3 {
                         continue;
                     }
@@ -525,10 +597,7 @@ impl BeckDaemon {
             if let Ok(watcher) =
                 ConfigWatcher::start(&self.paths.config_dir, move |affects_synced_files| {
                     if d.reload_workspace_config().is_ok() {
-                        let now_ms = beck_core::hlc::current_unix_ms();
-                        let suppressed = now_ms
-                            <= d.git_suppress_watcher_until_ms
-                                .load(std::sync::atomic::Ordering::Acquire);
+                        let suppressed = d.config_watcher_suppressor.is_suppressed();
                         if affects_synced_files && !suppressed {
                             d.schedule_config_sync();
                         }
@@ -989,6 +1058,7 @@ impl BeckDaemon {
     pub fn show_panel(self: &Arc<Self>, app_handle: &AppHandle) {
         self.initial_reveal_done
             .store(true, std::sync::atomic::Ordering::Release);
+        self.invalidate_port_scan_cache();
         // Remember previously focused app & harvest context BEFORE activating beck
         beck_platform::panel::remember_previous_frontmost_app();
         let ctx = self.platform.harvest_context();
@@ -1527,20 +1597,44 @@ impl BeckDaemon {
         );
     }
 
+    fn invalidate_port_scan_cache(&self) {
+        *self.port_scan_cache.lock() = None;
+    }
+
+    fn get_listening_ports_cached(&self) -> Vec<PortProcessInfo> {
+        {
+            let cache = self.port_scan_cache.lock();
+            if let Some((captured_at, ref ports)) = *cache
+                && captured_at.elapsed() < PORT_SCAN_CACHE_TTL
+            {
+                return ports.clone();
+            }
+        }
+        let fresh = self
+            .platform
+            .scan_listening_ports(None)
+            .unwrap_or_default();
+        *self.port_scan_cache.lock() = Some((std::time::Instant::now(), fresh.clone()));
+        fresh
+    }
+
     pub fn query_root(&self, query: &str) -> RootQueryResponse {
         let trimmed = query.trim();
 
         // Native libproc port/process mode when query starts with `:` (e.g. `:8080` or `:`)
         if let Some(rest) = trimmed.strip_prefix(':') {
-            let filter_port = rest.trim().parse::<u16>().ok();
-            let ports = self
-                .platform
-                .scan_listening_ports(filter_port)
-                .unwrap_or_default();
-            let filtered: Vec<PortProcessInfo> = if filter_port.is_some() || rest.trim().is_empty() {
+            let query_part = rest.trim();
+            let filter_port = query_part.parse::<u16>().ok();
+            let ports = self.get_listening_ports_cached();
+            let filtered: Vec<PortProcessInfo> = if query_part.is_empty() {
                 ports
+            } else if let Some(target_port) = filter_port {
+                ports
+                    .into_iter()
+                    .filter(|p| p.port == target_port)
+                    .collect()
             } else {
-                let needle = rest.trim().to_ascii_lowercase();
+                let needle = query_part.to_ascii_lowercase();
                 ports
                     .into_iter()
                     .filter(|p| {
@@ -1631,6 +1725,7 @@ impl BeckDaemon {
                 && let Ok(pid) = pid_s.parse::<i32>()
             {
                 self.platform.terminate_process(pid, secondary)?;
+                self.invalidate_port_scan_cache();
                 let sig = if secondary { "SIGKILL" } else { "SIGTERM" };
                 let _ = self.db.record_usage_event(UsageEventInput {
                     event_type: "port_kill".into(),
@@ -2529,9 +2624,8 @@ impl BeckDaemon {
     }
 
     pub fn suppress_config_watcher(&self, duration_ms: u64) {
-        let until = beck_core::hlc::current_unix_ms().saturating_add(duration_ms);
-        self.git_suppress_watcher_until_ms
-            .store(until, std::sync::atomic::Ordering::Release);
+        self.config_watcher_suppressor
+            .extend_cooldown_ms(duration_ms);
     }
 
     pub fn schedule_config_sync(&self) {
@@ -2654,7 +2748,9 @@ impl BeckDaemon {
     async fn run_s3_sync_internal(self: &Arc<Self>, app_handle: Option<AppHandle>, manual: bool) {
         let _guard = self.s3_sync_lock.lock().await;
         *self.s3_last_pull_at.lock() = std::time::Instant::now();
-        self.suppress_config_watcher(4000);
+        let _suppress_guard = self
+            .config_watcher_suppressor
+            .guard(POST_SYNC_WATCHER_COOLDOWN_MS);
 
         let res = match self.get_or_build_s3_engine() {
             Ok(Some(engine)) => {
@@ -2955,14 +3051,53 @@ fn try_claim_initial_reveal(flag: &std::sync::atomic::AtomicBool) -> bool {
 
 #[cfg(test)]
 mod initial_reveal_tests {
-    use super::try_claim_initial_reveal;
+    use super::{ConfigWatcherSuppressor, try_claim_initial_reveal};
+    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
 
     #[test]
     fn initial_reveal_claims_at_most_once() {
         let flag = AtomicBool::new(false);
         assert!(try_claim_initial_reveal(&flag));
         assert!(!try_claim_initial_reveal(&flag));
+    }
+
+    #[test]
+    fn config_watcher_suppressor_stays_active_for_full_sync_and_cooldown() {
+        let sup = Arc::new(ConfigWatcherSuppressor::new());
+        assert!(!sup.is_suppressed());
+
+        let g1 = sup.guard(80);
+        let g2 = sup.guard(20);
+        assert!(sup.is_suppressed());
+
+        drop(g2);
+        assert!(
+            sup.is_suppressed(),
+            "suppressor must remain active while outer sync guard is still held"
+        );
+
+        drop(g1);
+        assert!(
+            sup.is_suppressed(),
+            "suppressor must remain active during post-sync cooldown"
+        );
+
+        std::thread::sleep(Duration::from_millis(110));
+        assert!(!sup.is_suppressed());
+    }
+
+    #[test]
+    fn config_watcher_suppressor_never_shortens_longer_cooldown() {
+        let sup = ConfigWatcherSuppressor::new();
+        sup.extend_cooldown_ms(160);
+        sup.extend_cooldown_ms(10);
+        std::thread::sleep(Duration::from_millis(45));
+        assert!(
+            sup.is_suppressed(),
+            "shorter cooldown must not overwrite an existing longer cooldown"
+        );
     }
 }
 
