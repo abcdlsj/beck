@@ -991,7 +991,7 @@ pub fn run() {
     let daemon_blur = Arc::clone(&daemon);
     let icons_dir = daemon.paths.icons_cache_dir();
 
-    let app = tauri::Builder::default()
+    let mut app = tauri::Builder::default()
         .manage(daemon)
         .register_uri_scheme_protocol("beckicon", move |_ctx, req| {
             let file_name = req
@@ -1021,10 +1021,9 @@ pub fn run() {
                 .unwrap()
         })
         .setup(move |app| {
-            // Hide dock icon (LSUIElement accessory app) so panel never switches Spaces
-            #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-
+            // Note: ActivationPolicy::Accessory is set on `app` BEFORE `app.run()` below so tao
+            // applies Accessory during `applicationDidFinishLaunching:` before the "main" NSWindow
+            // is created; setting it here is too late for WindowServer fullscreen-Space eligibility.
             let dark_default = daemon_setup.workspace.read().config.general.theme != "light";
             let initial_preset = daemon_setup.active_panel_preset();
             daemon_setup.record_panel_height(initial_preset.max_height);
@@ -1108,6 +1107,12 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building beck");
+
+    // Must be configured before `app.run()` so tao's `applicationDidFinishLaunching:` applies
+    // Accessory instead of defaulting to Regular (which overrides Info.plist LSUIElement and
+    // strips FullScreenAuxiliary space eligibility from the subsequently created "main" window).
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
     app.run(move |app_handle, event| {
         if let tauri::RunEvent::Reopen { .. } = event {

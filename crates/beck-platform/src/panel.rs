@@ -62,9 +62,10 @@ mod mac {
     use objc2::runtime::{AnyClass, AnyObject, Bool, MessageReceiver};
     use objc2::{class, msg_send, sel};
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationOptions, NSColor, NSEvent, NSRunningApplication,
-        NSScreen, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
-        NSVisualEffectView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+        NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSColor,
+        NSEvent, NSRunningApplication, NSScreen, NSView, NSVisualEffectBlendingMode,
+        NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
+        NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
     };
     use objc2_foundation::{
         MainThreadMarker, NSBundle, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
@@ -183,6 +184,15 @@ mod mac {
             .map(|bid| bid.to_string())
     }
 
+    /// Canonical Space/Fullscreen collection behavior so the launcher floats over regular
+    /// desktops and native macOS fullscreen Spaces (e.g. fullscreen Chrome) without Space swipes.
+    pub(super) fn panel_collection_behavior() -> NSWindowCollectionBehavior {
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::IgnoresCycle
+    }
+
     /// Configures a Tauri NSWindow as a floating Accessory panel with:
     /// - FullScreenAuxiliary + CanJoinAllSpaces (never triggers macOS Space swipe even in fullscreen)
     /// - Instant keyboard focus acceptance on wake & seamless previous-app restoration on hide
@@ -197,6 +207,16 @@ mod mac {
         if ns_window_ptr.is_null() {
             return Ok(());
         }
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let app = NSApplication::sharedApplication(mtm);
+        if app.activationPolicy() != NSApplicationActivationPolicy::Accessory {
+            tracing::warn!(
+                policy = ?app.activationPolicy(),
+                "Beck NSApplication was not in Accessory policy before panel configuration; forcing Accessory"
+            );
+            app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        }
+
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
 
         // Keep standard borderless full-size content mask so NSWindow accepts key focus cleanly
@@ -210,12 +230,7 @@ mod mac {
         win.setOpaque(false);
         win.setHasShadow(true);
         win.setBackgroundColor(Some(&NSColor::clearColor()));
-
-        let behavior = NSWindowCollectionBehavior::CanJoinAllSpaces
-            | NSWindowCollectionBehavior::FullScreenAuxiliary
-            | NSWindowCollectionBehavior::Stationary
-            | NSWindowCollectionBehavior::IgnoresCycle;
-        win.setCollectionBehavior(behavior);
+        win.setCollectionBehavior(panel_collection_behavior());
 
         // Attach native vibrancy behind the WebView with 12px continuous corner mask
         if let Some(content_view) = win.contentView() {
@@ -485,14 +500,15 @@ mod mac {
             return;
         }
         let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
+        win.setCollectionBehavior(panel_collection_behavior());
+        win.setLevel(101);
+        win.orderFrontRegardless();
+
         let app = NSApplication::sharedApplication(mtm);
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
-
-        let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
-        win.setLevel(101);
         win.makeKeyAndOrderFront(None);
-        win.orderFrontRegardless();
     }
 
     /// Hides the panel without destroying the WebView, applying the explicit focus policy.
@@ -682,10 +698,20 @@ pub unsafe fn hide_panel_without_restoring(ns_window_ptr: *mut core::ffi::c_void
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use super::mac::disable_60fps_cap_on_preferences;
+    use super::mac::{disable_60fps_cap_on_preferences, panel_collection_behavior};
     use objc2::runtime::{AnyClass, AnyObject};
     use objc2::{msg_send, sel};
+    use objc2_app_kit::NSWindowCollectionBehavior;
     use objc2_foundation::MainThreadMarker;
+
+    #[test]
+    fn panel_collection_behavior_allows_all_spaces_and_fullscreen_overlay() {
+        let behavior = panel_collection_behavior();
+        assert!(behavior.contains(NSWindowCollectionBehavior::CanJoinAllSpaces));
+        assert!(behavior.contains(NSWindowCollectionBehavior::FullScreenAuxiliary));
+        assert!(behavior.contains(NSWindowCollectionBehavior::Stationary));
+        assert!(behavior.contains(NSWindowCollectionBehavior::IgnoresCycle));
+    }
 
     #[test]
     fn wkpreferences_120hz_unlock_selectors_and_toggle() {
