@@ -56,8 +56,12 @@ export const api = {
     invoke<string>('execute_calc_action', { value, inject }),
   executeFallback: (kind: 'web' | 'ai', query: string) =>
     invoke<ExecuteResponse>('execute_fallback', { kind, query }),
-  querySplitItems: (source: string, query: string) =>
-    invoke<SplitListItem[]>('query_split_items', { source, query }),
+  querySplitItems: (source: string, query: string, kindFilter?: string | null) =>
+    invoke<SplitListItem[]>('query_split_items', {
+      source,
+      query,
+      kindFilter: kindFilter ?? null,
+    }),
   getSplitPreview: (source: string, itemId: string) =>
     invoke<SplitPreviewResponse | null>('get_split_preview', { source, itemId }),
   executeSplitItem: (source: string, itemId: string, copyOnly: boolean) =>

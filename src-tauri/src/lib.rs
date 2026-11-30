@@ -13,7 +13,7 @@ use state::{
 };
 use std::collections::HashMap;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[tauri::command]
 fn get_bootstrap_state(daemon: State<'_, Arc<BeckDaemon>>) -> BootstrapState {
@@ -157,9 +157,10 @@ fn query_split_items(
     daemon: State<'_, Arc<BeckDaemon>>,
     source: String,
     query: String,
+    kind_filter: Option<String>,
 ) -> Result<Vec<SplitListItem>, String> {
     daemon
-        .query_split_items(&source, &query)
+        .query_split_items(&source, &query, kind_filter.as_deref())
         .map_err(|e| e.to_string())
 }
 
@@ -234,6 +235,7 @@ async fn execute_split_item(
                         .write_clipboard_image_internal(&bytes)
                         .map_err(|e| e.to_string())?;
                     let _ = daemon.db.touch_clipboard_item(&entry.id);
+                    let _ = app.emit("beck:clipboard-updated", ());
                     daemon.schedule_s3_push();
                     return Ok("Copied image".into());
                 } else {
@@ -242,6 +244,9 @@ async fn execute_split_item(
                         .platform
                         .inject_image_at_cursor(&bytes)
                         .map_err(|e| e.to_string())?;
+                    let _ = daemon.db.touch_clipboard_item(&entry.id);
+                    let _ = app.emit("beck:clipboard-updated", ());
+                    daemon.schedule_s3_push();
                     return Ok("Pasted image".into());
                 }
             }
@@ -256,6 +261,7 @@ async fn execute_split_item(
                     .write_clipboard_text_internal(&text)
                     .map_err(|e| e.to_string())?;
                 let _ = daemon.db.touch_clipboard_item(&entry.id);
+                let _ = app.emit("beck:clipboard-updated", ());
                 daemon.schedule_s3_push();
                 Ok("Copied".into())
             } else {
@@ -264,6 +270,9 @@ async fn execute_split_item(
                     .platform
                     .inject_text_at_cursor(&text, 0)
                     .map_err(|e| e.to_string())?;
+                let _ = daemon.db.touch_clipboard_item(&entry.id);
+                let _ = app.emit("beck:clipboard-updated", ());
+                daemon.schedule_s3_push();
                 Ok("Pasted".into())
             }
         }
@@ -355,8 +364,42 @@ async fn execute_secondary_action(
                 .db
                 .delete_clipboard_item(&item_id)
                 .map_err(|e| e.to_string())?;
+            let _ = daemon.db.prune_orphaned_local_blobs();
             daemon.schedule_s3_push();
             Ok("Deleted".into())
+        }
+        "clear_unpinned" => {
+            let cleared = daemon
+                .db
+                .clear_unpinned_clipboard()
+                .map_err(|e| e.to_string())?;
+            if cleared > 0 {
+                daemon.schedule_s3_push();
+                Ok(format!("Cleared {cleared} unpinned entries"))
+            } else {
+                Ok("No unpinned entries to clear".into())
+            }
+        }
+        "open_url" => {
+            let entry = daemon
+                .db
+                .get_clipboard_item(&item_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "Clipboard entry not found".to_string())?;
+            let full = daemon
+                .db
+                .load_clipboard_full_text(&entry)
+                .map_err(|e| e.to_string())?;
+            let url = full.trim();
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return Err("Selected entry is not a URL".into());
+            }
+            daemon.hide_panel(&app);
+            daemon
+                .platform
+                .open_url(url)
+                .map_err(|e| e.to_string())?;
+            Ok("Opened URL".into())
         }
         "pin_alias" => {
             let alias = extra.unwrap_or_default().trim().to_lowercase();

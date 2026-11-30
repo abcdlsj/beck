@@ -274,6 +274,7 @@ pub struct BeckDaemon {
     dismissed_by_blur: std::sync::atomic::AtomicBool,
     initial_reveal_done: std::sync::atomic::AtomicBool,
     last_panel_height: std::sync::atomic::AtomicU64,
+    clipboard_capture_count: std::sync::atomic::AtomicU64,
     app_handle: RwLock<Option<AppHandle>>,
     _config_watcher: Mutex<Option<ConfigWatcher>>,
     _app_watcher: Mutex<Option<AppDirectoryWatcher>>,
@@ -291,9 +292,11 @@ impl BeckDaemon {
         let db = Arc::new(StateDb::open(&paths.state_db(), blobs, "")?);
 
         let loaded = LoadedWorkspaceConfig::load(&paths)?;
-        let _ = db.prune_expired_clipboard(
+        let _ = db.run_history_maintenance(
             loaded.config.clipboard.retention_days,
             loaded.config.clipboard.max_items,
+            loaded.config.sync.effective_mode() == SyncMode::S3,
+            loaded.config.sync.s3.oplog_retention_days,
         );
         let rates = ExchangeRates::load_or_default(&paths.rates_cache_file());
         let blacklist: HashSet<String> = loaded
@@ -366,6 +369,7 @@ impl BeckDaemon {
             last_panel_height: std::sync::atomic::AtomicU64::new(
                 beck_platform::panel::PANEL_MAX_HEIGHT.to_bits(),
             ),
+            clipboard_capture_count: std::sync::atomic::AtomicU64::new(0),
             app_handle: RwLock::new(None),
             _config_watcher: Mutex::new(None),
             _app_watcher: Mutex::new(None),
@@ -547,6 +551,7 @@ impl BeckDaemon {
         // 5. Privacy-aware NSPasteboard monitor
         {
             let d = Arc::clone(self);
+            let handle_cb = app_handle.clone();
             let monitor = ClipboardMonitor::start(
                 Arc::clone(&self.clipboard_blacklist),
                 move |captured| {
@@ -586,11 +591,36 @@ impl BeckDaemon {
                         ),
                     };
                     if res.is_ok() {
+                        let _ = handle_cb.emit("beck:clipboard-updated", ());
                         d.schedule_s3_push();
+                        let count = d
+                            .clipboard_capture_count
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                            + 1;
+                        if count % 50 == 0 {
+                            d.run_history_maintenance(Some(&handle_cb));
+                        }
                     }
                 },
             );
             *self._clipboard_monitor.lock() = Some(monitor);
+        }
+
+        // 5b. Periodic background history rotation & blob/tombstone/oplog maintenance (every 6h)
+        {
+            let d_maint = Arc::clone(self);
+            let handle_maint = app_handle.clone();
+            self.rt.spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(6 * 60 * 60)).await;
+                    let d_task = Arc::clone(&d_maint);
+                    let h_task = handle_maint.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        d_task.run_history_maintenance(Some(&h_task));
+                    })
+                    .await;
+                }
+            });
         }
 
         // 6. Global CGEventTap (hotkey + ring pre-buffer + 16-byte sliding snippet expansion)
@@ -692,6 +722,33 @@ impl BeckDaemon {
             .store(height.to_bits(), std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Runs local clipboard expiration, tombstone purging, orphan blob cleanup,
+    /// and oplog bounding based on active configuration.
+    pub fn run_history_maintenance(&self, app_handle: Option<&AppHandle>) {
+        let (retention_days, max_items, sync_enabled, oplog_retention_days) = {
+            let ws = self.workspace.read();
+            (
+                ws.config.clipboard.retention_days,
+                ws.config.clipboard.max_items,
+                ws.config.sync.effective_mode() == SyncMode::S3,
+                ws.config.sync.s3.oplog_retention_days,
+            )
+        };
+        if let Ok(report) = self.db.run_history_maintenance(
+            retention_days,
+            max_items,
+            sync_enabled,
+            oplog_retention_days,
+        ) && report.expired_clipboard > 0
+        {
+            if let Some(h) = app_handle {
+                let _ = h.emit("beck:clipboard-updated", ());
+            } else if let Some(ref h) = *self.app_handle.read() {
+                let _ = h.emit("beck:clipboard-updated", ());
+            }
+        }
+    }
+
     pub fn reload_workspace_config(self: &Arc<Self>) -> Result<()> {
         let loaded = LoadedWorkspaceConfig::load(&self.paths)?;
         let hotkey = loaded.config.general.hotkey.clone();
@@ -706,6 +763,7 @@ impl BeckDaemon {
         *self.workspace.write() = loaded;
         self.invalidate_s3_engine();
         self.rebuild_catalog();
+        self.run_history_maintenance(None);
 
         if let Some(ref tap_state) = *self.event_tap_state.read() {
             tap_state.update_hotkey(&hotkey);
@@ -1263,6 +1321,7 @@ impl BeckDaemon {
         let mut new_hotkey: Option<String> = None;
         let mut new_layout_size: Option<String> = None;
 
+        let mut retention_changed = false;
         let snapshot = {
             let mut ws = self.workspace.write();
             if let Some(lang) = patch.language {
@@ -1319,7 +1378,11 @@ impl BeckDaemon {
                 }
             }
             if let Some(days) = patch.retention_days {
-                ws.config.clipboard.retention_days = days.clamp(1, 3650);
+                let clamped = days.clamp(1, 3650);
+                if ws.config.clipboard.retention_days != clamped {
+                    ws.config.clipboard.retention_days = clamped;
+                    retention_changed = true;
+                }
             }
             if let Some(action) = patch.clipboard_enter_action {
                 if matches!(action.as_str(), "paste" | "copy") {
@@ -1372,6 +1435,9 @@ impl BeckDaemon {
         }
         if rebuild_needed {
             self.rebuild_catalog();
+        }
+        if retention_changed {
+            self.run_history_maintenance(None);
         }
         self.schedule_config_sync();
         Ok(snapshot)
@@ -1922,11 +1988,16 @@ impl BeckDaemon {
         });
     }
 
-    pub fn query_split_items(&self, source: &str, query: &str) -> Result<Vec<SplitListItem>> {
+    pub fn query_split_items(
+        &self,
+        source: &str,
+        query: &str,
+        kind_filter: Option<&str>,
+    ) -> Result<Vec<SplitListItem>> {
         let q = query.trim().to_ascii_lowercase();
         match source {
             "clipboard" => {
-                let entries = self.db.list_clipboard(query, 80)?;
+                let entries = self.db.list_clipboard_filtered(query, kind_filter, 200)?;
                 Ok(entries
                     .into_iter()
                     .map(|e| SplitListItem {
@@ -2146,6 +2217,12 @@ impl BeckDaemon {
                         shortcut: Some("↵".into()),
                         danger: false,
                     });
+                    actions.push(SecondaryAction {
+                        id: "inject".into(),
+                        title: "Paste to Active App".into(),
+                        shortcut: Some("⌘↵".into()),
+                        danger: false,
+                    });
                 } else {
                     actions.push(SecondaryAction {
                         id: "inject".into(),
@@ -2153,8 +2230,22 @@ impl BeckDaemon {
                         shortcut: Some("↵".into()),
                         danger: false,
                     });
+                    actions.push(SecondaryAction {
+                        id: "copy".into(),
+                        title: "Copy to Clipboard".into(),
+                        shortcut: Some("⌘↵".into()),
+                        danger: false,
+                    });
                 }
                 if let Ok(Some(entry)) = self.db.get_clipboard_item(item_id) {
+                    if entry.kind == ClipboardKind::Url {
+                        actions.push(SecondaryAction {
+                            id: "open_url".into(),
+                            title: "Open URL".into(),
+                            shortcut: Some("⌘O".into()),
+                            danger: false,
+                        });
+                    }
                     if entry.kind == ClipboardKind::Color {
                         for fmt in ["HEX", "RGB", "HSL", "OKLCH"] {
                             actions.push(SecondaryAction {
@@ -2180,6 +2271,12 @@ impl BeckDaemon {
                     id: "delete".into(),
                     title: "Delete from History".into(),
                     shortcut: Some("⌘⌫".into()),
+                    danger: true,
+                });
+                actions.push(SecondaryAction {
+                    id: "clear_unpinned".into(),
+                    title: "Clear Unpinned History".into(),
+                    shortcut: None,
                     danger: true,
                 });
             }

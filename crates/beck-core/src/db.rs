@@ -158,6 +158,14 @@ pub struct ApplyRemoteResult {
     pub touched_config: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HistoryMaintenanceReport {
+    pub expired_clipboard: usize,
+    pub purged_tombstones: usize,
+    pub pruned_blobs: usize,
+    pub pruned_oplog: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ConfigFileOpPayload {
     rel_path: String,
@@ -1150,58 +1158,62 @@ impl StateDb {
     }
 
     pub fn list_clipboard(&self, query: &str, limit: usize) -> Result<Vec<ClipboardEntry>> {
+        self.list_clipboard_filtered(query, None, limit)
+    }
+
+    /// Lists live clipboard items with optional kind/pinned filter and multi-token search
+    /// across preview, full inline content, source app name, and kind.
+    pub fn list_clipboard_filtered(
+        &self,
+        query: &str,
+        kind_filter: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ClipboardEntry>> {
         let conn = self.conn.lock();
-        let q = query.trim();
+        let mut sql = String::from(
+            "SELECT id, kind, text_preview, inline_content, blob_hash, content_hash,
+                    byte_size, image_width, image_height, color_hex,
+                    source_bundle_id, source_app_name, pinned, created_ms, updated_ms, hlc
+             FROM clipboard_items
+             WHERE deleted = 0",
+        );
+        let mut bind_values: Vec<rusqlite::types::Value> = Vec::new();
+
+        match kind_filter.map(str::trim).unwrap_or("") {
+            "" | "all" => {}
+            "pinned" => sql.push_str(" AND pinned = 1"),
+            "text" | "image" | "url" | "files" | "color" => {
+                sql.push_str(" AND kind = ?");
+                bind_values.push(rusqlite::types::Value::Text(
+                    kind_filter.unwrap().trim().to_string(),
+                ));
+            }
+            _ => {}
+        }
+
+        // Split whitespace tokens and match each literally via INSTR(LOWER(...), ?)
+        // so CJK, punctuation, '_', '%', URLs, and full inline_content all match accurately.
+        for tok in query.split_whitespace().take(8) {
+            let needle = tok.to_lowercase();
+            sql.push_str(
+                " AND (instr(lower(text_preview), ?) > 0
+                    OR instr(lower(COALESCE(inline_content, '')), ?) > 0
+                    OR instr(lower(COALESCE(source_app_name, '')), ?) > 0
+                    OR instr(lower(kind), ?) > 0)",
+            );
+            for _ in 0..4 {
+                bind_values.push(rusqlite::types::Value::Text(needle.clone()));
+            }
+        }
+
+        sql.push_str(" ORDER BY pinned DESC, updated_ms DESC LIMIT ?");
+        bind_values.push(rusqlite::types::Value::Integer(limit as i64));
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind_values), row_to_clipboard)?;
         let mut out = Vec::new();
-        if q.is_empty() {
-            let mut stmt = conn.prepare(
-                "SELECT id, kind, text_preview, inline_content, blob_hash, content_hash,
-                        byte_size, image_width, image_height, color_hex,
-                        source_bundle_id, source_app_name, pinned, created_ms, updated_ms, hlc
-                 FROM clipboard_items
-                 WHERE deleted = 0
-                 ORDER BY pinned DESC, updated_ms DESC
-                 LIMIT ?1",
-            )?;
-            let rows = stmt.query_map(params![limit as i64], row_to_clipboard)?;
-            for r in rows {
-                out.push(r?);
-            }
-        } else {
-            // Try FTS5 prefix match first, fallback to LIKE for CJK/symbols
-            let escaped = q.replace('"', "");
-            let fts_query = format!("\"{escaped}\"*");
-            let mut stmt = conn.prepare(
-                "SELECT DISTINCT c.id, c.kind, c.text_preview, c.inline_content, c.blob_hash, c.content_hash,
-                        c.byte_size, c.image_width, c.image_height, c.color_hex,
-                        c.source_bundle_id, c.source_app_name, c.pinned, c.created_ms, c.updated_ms, c.hlc
-                 FROM clipboard_items c
-                 JOIN clipboard_fts f ON f.id = c.id
-                 WHERE c.deleted = 0 AND clipboard_fts MATCH ?1
-                 ORDER BY c.pinned DESC, c.updated_ms DESC
-                 LIMIT ?2",
-            )?;
-            if let Ok(rows) = stmt.query_map(params![&fts_query, limit as i64], row_to_clipboard) {
-                for r in rows.flatten() {
-                    out.push(r);
-                }
-            }
-            if out.is_empty() {
-                let like = format!("%{q}%");
-                let mut stmt = conn.prepare(
-                    "SELECT id, kind, text_preview, inline_content, blob_hash, content_hash,
-                            byte_size, image_width, image_height, color_hex,
-                            source_bundle_id, source_app_name, pinned, created_ms, updated_ms, hlc
-                     FROM clipboard_items
-                     WHERE deleted = 0 AND (text_preview LIKE ?1 OR source_app_name LIKE ?1)
-                     ORDER BY pinned DESC, updated_ms DESC
-                     LIMIT ?2",
-                )?;
-                let rows = stmt.query_map(params![&like, limit as i64], row_to_clipboard)?;
-                for r in rows {
-                    out.push(r?);
-                }
-            }
+        for r in rows {
+            out.push(r?);
         }
         Ok(out)
     }
@@ -1373,6 +1385,7 @@ impl StateDb {
     }
 
     pub fn delete_clipboard_item(&self, id: &str) -> Result<()> {
+        let now_ms = current_unix_ms();
         let hlc = self.clock.tick().encode();
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
@@ -1387,8 +1400,8 @@ impl StateDb {
             return Ok(());
         };
         tx.execute(
-            "UPDATE clipboard_items SET deleted = 1, hlc = ?1 WHERE id = ?2",
-            params![&hlc, id],
+            "UPDATE clipboard_items SET deleted = 1, updated_ms = ?1, hlc = ?2 WHERE id = ?3",
+            params![now_ms as i64, &hlc, id],
         )?;
         tx.execute("DELETE FROM clipboard_fts WHERE id = ?1", params![id])?;
         insert_oplog(
@@ -1400,6 +1413,45 @@ impl StateDb {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Soft-deletes all unpinned live clipboard entries, writes sync tombstones,
+    /// and immediately reclaims orphaned local blobs.
+    pub fn clear_unpinned_clipboard(&self) -> Result<usize> {
+        let now_ms = current_unix_ms();
+        let targets: Vec<(String, String)> = {
+            let conn = self.conn.lock();
+            let mut stmt = conn.prepare(
+                "SELECT id, content_hash FROM clipboard_items WHERE pinned = 0 AND deleted = 0",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            rows.flatten().collect()
+        };
+        if targets.is_empty() {
+            return Ok(0);
+        }
+        {
+            let mut conn = self.conn.lock();
+            let tx = conn.transaction()?;
+            for (id, content_hash) in &targets {
+                let hlc = self.clock.tick().encode();
+                tx.execute(
+                    "UPDATE clipboard_items SET deleted = 1, updated_ms = ?1, hlc = ?2 WHERE id = ?3",
+                    params![now_ms as i64, &hlc, id],
+                )?;
+                tx.execute("DELETE FROM clipboard_fts WHERE id = ?1", params![id])?;
+                insert_oplog(
+                    &tx,
+                    &hlc,
+                    "clipboard_delete",
+                    content_hash,
+                    &serde_json::json!({ "id": id, "content_hash": content_hash }),
+                )?;
+            }
+            tx.commit()?;
+        }
+        let _ = self.prune_orphaned_local_blobs();
+        Ok(targets.len())
     }
 
     /// Expires unpinned clipboard items older than `retention_days` (default 30 days per Section 4.1).
@@ -1428,6 +1480,75 @@ impl StateDb {
             )?;
         }
         Ok(expired + overflow)
+    }
+
+    /// Physically deletes old soft-deleted clipboard tombstones once they age past the sync window.
+    pub fn purge_old_clipboard_tombstones(&self, tombstone_retention_days: u32) -> Result<usize> {
+        let cutoff_ms = current_unix_ms()
+            .saturating_sub(tombstone_retention_days.max(1) as u64 * 24 * 60 * 60 * 1000);
+        let conn = self.conn.lock();
+        let purged = conn.execute(
+            "DELETE FROM clipboard_items WHERE deleted = 1 AND updated_ms < ?1",
+            params![cutoff_ms as i64],
+        )?;
+        Ok(purged)
+    }
+
+    /// Bounds local `sync_oplog` growth when remote S3 sync is disabled.
+    pub fn prune_inactive_oplog(&self, retention_days: u32, max_rows: usize) -> Result<usize> {
+        let cutoff_ms =
+            current_unix_ms().saturating_sub(retention_days.max(1) as u64 * 24 * 60 * 60 * 1000);
+        let cutoff_prefix = format!("{cutoff_ms:016x}-");
+        let conn = self.conn.lock();
+        let aged = conn.execute(
+            "DELETE FROM sync_oplog WHERE hlc < ?1",
+            params![&cutoff_prefix],
+        )?;
+        let capped = conn.execute(
+            "DELETE FROM sync_oplog
+             WHERE hlc IN (
+                SELECT hlc FROM sync_oplog
+                ORDER BY hlc DESC
+                LIMIT -1 OFFSET ?1
+             )",
+            params![max_rows as i64],
+        )?;
+        Ok(aged + capped)
+    }
+
+    /// Runs full local history rotation and storage maintenance:
+    /// expires unpinned clipboard items, purges aged tombstones, removes orphaned blobs,
+    /// bounds `sync_oplog`, and passively checkpoints SQLite WAL.
+    pub fn run_history_maintenance(
+        &self,
+        retention_days: u32,
+        max_items: usize,
+        sync_enabled: bool,
+        oplog_retention_days: u32,
+    ) -> Result<HistoryMaintenanceReport> {
+        let expired_clipboard = self.prune_expired_clipboard(retention_days, max_items)?;
+        let tombstone_days = if sync_enabled {
+            oplog_retention_days.max(30)
+        } else {
+            7
+        };
+        let purged_tombstones = self.purge_old_clipboard_tombstones(tombstone_days)?;
+        let pruned_blobs = self.prune_orphaned_local_blobs()?;
+        let pruned_oplog = if sync_enabled {
+            self.prune_synced_oplog(oplog_retention_days.max(30))?
+        } else {
+            self.prune_inactive_oplog(oplog_retention_days.max(7), 2000)?
+        };
+        if expired_clipboard + purged_tombstones + pruned_blobs + pruned_oplog > 0 {
+            let conn = self.conn.lock();
+            let _ = conn.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(PASSIVE);");
+        }
+        Ok(HistoryMaintenanceReport {
+            expired_clipboard,
+            purged_tombstones,
+            pruned_blobs,
+            pruned_oplog,
+        })
     }
 
     pub fn pending_sync_ops(&self, limit: usize) -> Result<Vec<SyncOp>> {
@@ -2357,7 +2478,8 @@ mod tests {
         assert_ne!(c1.id, c2.id);
         assert_eq!(c1.content_hash, c2.content_hash);
 
-        // Device 1 pins it, then syncs to Device 2 -> Device 2 must see pinned=true despite different UUID!
+        // Device 1 pins it strictly later, then syncs to Device 2 -> Device 2 must see pinned=true despite different UUID!
+        std::thread::sleep(std::time::Duration::from_millis(2));
         assert!(db1.toggle_clipboard_pin(&c1.id).unwrap());
         let ops1 = db1.pending_sync_ops(50).unwrap();
         let res = db2.apply_remote_ops(&ops1).unwrap();
@@ -2518,6 +2640,122 @@ mod tests {
         let removed = db.deduplicate_clipboard_history().unwrap();
         assert_eq!(removed, 1);
         assert_eq!(db.list_clipboard("", 10).unwrap().len(), 2);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn clipboard_filtered_search_matches_full_inline_multitoken_and_kind() {
+        let base = std::env::temp_dir().join(format!("beck-filter-test-{}", uuid::Uuid::new_v4()));
+        let blobs = BlobStore::new(base.join("blobs")).unwrap();
+        let db = StateDb::open(&base.join("state.db"), blobs, "node-filter").unwrap();
+
+        let long_prefix = "x".repeat(300);
+        let body_match = format!("{long_prefix} secret_token_100%");
+        let text_item = db
+            .record_clipboard_text(&body_match, None, Some("com.apple.Terminal"), Some("Terminal"))
+            .unwrap();
+        let url_item = db
+            .record_clipboard_text(
+                "https://github.com/abcdlsj/beck",
+                None,
+                Some("com.google.Chrome"),
+                Some("Chrome"),
+            )
+            .unwrap();
+        let color_item = db
+            .record_clipboard_text("#FA4A52", None, Some("com.figma.Desktop"), Some("Figma"))
+            .unwrap();
+        db.toggle_clipboard_pin(&color_item.id).unwrap();
+
+        // Full inline_content past 240-char preview + literal '_' and '%' matching + multi-token with app name
+        let hits = db
+            .list_clipboard_filtered("terminal secret_token_100%", None, 20)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, text_item.id);
+
+        // Kind filters
+        let urls = db.list_clipboard_filtered("", Some("url"), 20).unwrap();
+        assert_eq!(urls.len(), 1);
+        assert_eq!(urls[0].id, url_item.id);
+
+        let pinned = db.list_clipboard_filtered("", Some("pinned"), 20).unwrap();
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].id, color_item.id);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn history_maintenance_rotates_items_tombstones_blobs_and_oplog() {
+        let base = std::env::temp_dir().join(format!("beck-maint-test-{}", uuid::Uuid::new_v4()));
+        let blobs = BlobStore::new(base.join("blobs")).unwrap();
+        let db = StateDb::open(&base.join("state.db"), blobs, "node-maint").unwrap();
+
+        // Pinned old item must survive retention + max_items
+        let pinned_img = db
+            .record_clipboard_image(b"pinned-png-bytes", 10, 10, None, Some("Preview"))
+            .unwrap();
+        db.toggle_clipboard_pin(&pinned_img.id).unwrap();
+
+        // Unpinned old item with blob (> 4 KiB)
+        let old_big = "A".repeat(5000);
+        let expired_item = db
+            .record_clipboard_text(&old_big, None, None, Some("Notes"))
+            .unwrap();
+        let expired_blob = expired_item.blob_hash.clone().unwrap();
+        assert!(db.blobs().exists(&expired_blob));
+
+        // Fresh unpinned items to test max_items overflow
+        let keep_one = db
+            .record_clipboard_text("fresh one", None, None, Some("Notes"))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let keep_two = db
+            .record_clipboard_text("fresh two", None, None, Some("Notes"))
+            .unwrap();
+
+        // Backdate pinned + expired_item by 45 days and backdate an old sync_oplog entry
+        let old_ms = current_unix_ms().saturating_sub(45 * 24 * 60 * 60 * 1000) as i64;
+        {
+            let conn = db.conn.lock();
+            conn.execute(
+                "UPDATE clipboard_items SET updated_ms = ?1 WHERE id IN (?2, ?3)",
+                params![old_ms, &pinned_img.id, &expired_item.id],
+            )
+            .unwrap();
+            let old_hlc = format!("{:016x}-0000-node-maint", old_ms as u64);
+            conn.execute(
+                "INSERT INTO sync_oplog(hlc, op_type, entity_id, payload_json, synced)
+                 VALUES (?1, 'clipboard_upsert', 'old', '{}', 0)",
+                params![&old_hlc],
+            )
+            .unwrap();
+        }
+
+        // Run maintenance with sync_enabled = false, retention = 30d, max_items = 1
+        let rep = db.run_history_maintenance(30, 1, false, 14).unwrap();
+        assert_eq!(rep.expired_clipboard, 2); // expired_item (by age) + keep_one (by max_items=1)
+        assert_eq!(rep.purged_tombstones, 1); // expired_item physically purged (>7d old)
+        assert_eq!(rep.pruned_blobs, 1); // expired_blob deleted even without S3 sync
+        assert!(rep.pruned_oplog >= 1); // old unsynced oplog pruned when sync is off
+
+        assert!(!db.blobs().exists(&expired_blob));
+        assert!(db.blobs().exists(pinned_img.blob_hash.as_deref().unwrap()));
+
+        let remaining = db.list_clipboard("", 20).unwrap();
+        assert_eq!(remaining.len(), 2); // pinned_img + keep_two
+        assert_eq!(remaining[0].id, pinned_img.id);
+        assert_eq!(remaining[1].id, keep_two.id);
+        assert!(db.get_clipboard_item(&keep_one.id).unwrap().is_none());
+
+        // Clear unpinned should remove keep_two and keep pinned_img intact
+        let cleared = db.clear_unpinned_clipboard().unwrap();
+        assert_eq!(cleared, 1);
+        let after_clear = db.list_clipboard("", 20).unwrap();
+        assert_eq!(after_clear.len(), 1);
+        assert_eq!(after_clear[0].id, pinned_img.id);
 
         let _ = std::fs::remove_dir_all(base);
     }

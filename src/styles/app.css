@@ -48,7 +48,8 @@
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
-  font-weight: 500;
+  font-weight: var(--fw-list-title);
+  letter-spacing: var(--ls-list-title);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -178,7 +179,7 @@
   font-family: var(--font-ui);
   font-size: 13px;
   line-height: 20px;
-  font-weight: 500;
+  font-weight: 400;
   user-select: text !important;
   -webkit-user-select: text !important;
 }
@@ -498,12 +499,74 @@
   overflow: hidden;
 }
 
+.split-left-col {
+  width: var(--split-left-w);
+  min-width: var(--split-left-w);
+  height: 100%;
+  border-right: 0.5px solid var(--divider);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.split-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 6px 4px;
+  border-bottom: 0.5px solid var(--divider);
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.split-filter-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.split-filter-chip {
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 4.5px;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-meta);
+  line-height: 16px;
+  font-weight: 400;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.split-filter-chip:hover {
+  color: var(--text-primary);
+  background: var(--row-hover);
+}
+
+.split-filter-chip.active {
+  background: var(--row-selected);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 0.5px var(--row-selected-ring);
+}
+
 .split-left {
   width: var(--split-left-w);
   min-width: var(--split-left-w);
   height: 100%;
   border-right: 0.5px solid var(--divider);
   padding: 6px 0;
+}
+
+.split-left-col .split-left {
+  width: 100%;
+  min-width: 0;
+  flex: 1;
+  min-height: 0;
+  height: auto;
+  border-right: none;
 }
 
 .split-item {
@@ -802,7 +865,7 @@
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
 }
@@ -1049,7 +1112,7 @@
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1;
   letter-spacing: -0.01em;
   white-space: nowrap;
@@ -1258,7 +1321,7 @@
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   user-select: text !important;
   -webkit-user-select: text !important;
 }
@@ -1281,14 +1344,15 @@
 .settings-label {
   font-size: var(--fs-body);
   line-height: var(--lh-body);
-  font-weight: 600;
+  font-weight: var(--fw-list-title);
+  letter-spacing: var(--ls-list-title);
   color: var(--text-primary);
 }
 
 .settings-desc {
   font-size: var(--fs-sub);
   line-height: var(--lh-sub);
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
 }
 
 .settings-path {
@@ -1308,7 +1372,7 @@
   color: var(--text-tertiary);
   font-family: var(--font-ui);
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
 }
 
@@ -1344,7 +1408,7 @@
   color: var(--text-secondary);
   font-family: var(--font-ui);
   font-size: var(--fs-sub);
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -1369,7 +1433,7 @@
   color: var(--text-primary);
   font-family: var(--font-mono);
   font-size: var(--fs-sub);
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
   flex-shrink: 0;
 }
@@ -1388,7 +1452,7 @@
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: var(--fs-sub);
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
   flex-shrink: 0;
 }
@@ -1410,7 +1474,7 @@
   align-items: center;
   justify-content: space-between;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text-tertiary);
@@ -1419,7 +1483,7 @@
 .settings-device-tag {
   font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 400;
   text-transform: none;
   letter-spacing: 0;
   color: var(--text-secondary);
@@ -1438,7 +1502,7 @@
   border-radius: 3.5px;
   font-family: var(--font-mono);
   font-size: 10px;
-  font-weight: 500;
+  font-weight: 400;
   background: var(--surface-slot);
   border: 0.5px solid var(--divider);
   color: var(--text-tertiary);
@@ -1531,7 +1595,7 @@
   font-family: var(--font-mono);
   font-size: 17px;
   line-height: 22px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-primary);
 }
 
@@ -1565,7 +1629,7 @@
 
 .stats-panel-title {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-secondary);
   text-transform: uppercase;
   letter-spacing: 0.03em;
@@ -1598,6 +1662,8 @@
 }
 
 .stats-rank-name {
+  font-weight: var(--fw-list-title);
+  letter-spacing: var(--ls-list-title);
   color: var(--text-list-title);
   white-space: nowrap;
   overflow: hidden;
@@ -1737,7 +1803,8 @@
 
 .uninst-hero-title {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
+  letter-spacing: var(--ls-list-title);
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -1757,7 +1824,7 @@
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 4px;
-  font-weight: 500;
+  font-weight: 400;
   flex-shrink: 0;
 }
 
@@ -1866,7 +1933,7 @@
   color: var(--text-secondary);
   font-family: var(--font-ui);
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
@@ -1894,7 +1961,7 @@
   color: var(--danger);
   font-family: var(--font-ui);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -1930,7 +1997,7 @@
   color: var(--text-tertiary);
   font-family: var(--font-ui);
   font-size: var(--fs-sub);
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -1967,14 +2034,15 @@
 .onboarding-title {
   font-size: var(--fs-title);
   line-height: var(--lh-title);
-  font-weight: 600;
+  font-weight: 500;
+  letter-spacing: var(--ls-list-title);
   color: var(--text-primary);
 }
 
 .onboarding-subtitle {
   font-size: var(--fs-sub);
   line-height: var(--lh-sub);
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
 }
 
 .onboarding-mono {
@@ -2027,14 +2095,15 @@
 .onboarding-lang-name {
   font-size: calc(var(--fs-title) + 1px);
   line-height: var(--lh-title);
-  font-weight: 600;
+  font-weight: 500;
+  letter-spacing: var(--ls-list-title);
   color: var(--text-primary);
 }
 
 .onboarding-lang-desc {
   font-size: var(--fs-sub);
   line-height: var(--lh-sub);
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
 }
 
 .onboarding-link-btn.active {
@@ -2092,14 +2161,15 @@
 .onboarding-perm-title {
   font-size: var(--fs-body);
   line-height: var(--lh-body);
-  font-weight: 600;
+  font-weight: var(--fw-list-title);
+  letter-spacing: var(--ls-list-title);
   color: var(--text-primary);
 }
 
 .onboarding-perm-desc {
   font-size: var(--fs-sub);
   line-height: var(--lh-sub);
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
 }
 
 .onboarding-primary-btn {
@@ -2111,7 +2181,7 @@
   color: var(--bg-glass);
   font-family: var(--font-ui);
   font-size: var(--fs-sub);
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
@@ -2147,14 +2217,15 @@
 .onboarding-card-title {
   font-size: var(--fs-body);
   line-height: var(--lh-body);
-  font-weight: 600;
+  font-weight: var(--fw-list-title);
+  letter-spacing: var(--ls-list-title);
   color: var(--text-primary);
 }
 
 .onboarding-card-desc {
   font-size: var(--fs-sub);
   line-height: var(--lh-sub);
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
 }
 
 .onboarding-prefs-list {
@@ -2188,7 +2259,7 @@
   color: var(--text-secondary);
   font-family: var(--font-ui);
   font-size: var(--fs-meta);
-  font-weight: 500;
+  font-weight: 400;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;

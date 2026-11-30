@@ -36,7 +36,11 @@ import type {
 } from './types/ipc';
 import { HeaderBar } from './components/HeaderBar';
 import { RootList } from './components/RootList';
-import { SplitInspector } from './components/SplitInspector';
+import {
+  CLIPBOARD_FILTER_KINDS,
+  SplitInspector,
+  type ClipboardFilterKind,
+} from './components/SplitInspector';
 import { StreamCanvas } from './components/StreamCanvas';
 import { ActionPopover } from './components/ActionPopover';
 import { FooterBar } from './components/FooterBar';
@@ -81,6 +85,7 @@ export default function App() {
   const [splitSource, setSplitSource] = createSignal('clipboard');
   const [splitTitle, setSplitTitle] = createSignal('Clipboard History');
   const [splitQuery, setSplitQuery] = createSignal('');
+  const [clipFilter, setClipFilter] = createSignal<ClipboardFilterKind>('all');
   const [splitItems, setSplitItems] = createSignal<SplitListItem[]>([]);
   const [splitIdx, setSplitIdx] = createSignal(0);
   const [splitPreview, setSplitPreview] = createSignal<SplitPreviewResponse | null>(null);
@@ -316,11 +321,18 @@ export default function App() {
 
   // Query split items (clipboard / snippets / script)
   let splitQuerySeq = 0;
-  const runSplitQuery = async (source: string, q: string, preserveSelection = false) => {
+  const runSplitQuery = async (
+    source: string,
+    q: string,
+    preserveSelection = false,
+    kindFilterOverride?: ClipboardFilterKind,
+  ) => {
     const seq = ++splitQuerySeq;
     const prevIdx = splitIdx();
+    const kindFilter =
+      source === 'clipboard' ? (kindFilterOverride ?? clipFilter()) : null;
     try {
-      const items = await api.querySplitItems(source, q);
+      const items = await api.querySplitItems(source, q, kindFilter);
       if (seq !== splitQuerySeq) return;
       setSplitItems(items);
       const nextIdx =
@@ -337,6 +349,12 @@ export default function App() {
     } catch (err) {
       showFeedback(String(err), true);
     }
+  };
+
+  const applyClipFilter = (kind: ClipboardFilterKind) => {
+    setClipFilter(kind);
+    void runSplitQuery('clipboard', splitQuery(), false, kind);
+    queueMicrotask(() => headerInputEl?.focus());
   };
 
   // Fetch preview whenever split selection index changes
@@ -380,8 +398,9 @@ export default function App() {
         setSplitSource(res.source);
         setSplitTitle(res.title);
         setSplitQuery('');
+        setClipFilter('all');
         setMode('split');
-        void runSplitQuery(res.source, '');
+        void runSplitQuery(res.source, '', false, 'all');
         queueMicrotask(() => headerInputEl?.focus());
         break;
       case 'enter_inline_slots':
@@ -529,9 +548,12 @@ export default function App() {
     const item = splitItems()[idx];
     if (!item) return;
     const source = splitSource();
+    // For clipboard, ↵ follows user preference and ⌘↵ always executes the complementary action
     const copyOnly =
       source === 'clipboard'
         ? settings().clipboard_enter_action !== 'paste'
+          ? !secondary
+          : secondary
         : secondary;
     try {
       await api.executeSplitItem(source, item.id, copyOnly);
@@ -933,6 +955,17 @@ export default function App() {
       return;
     }
     // 3. In sub-view (split / canvas / slots / settings / onboarding / stats / uninstall) -> return to root preserving prior query
+    if (mode() === 'split' && splitSource() === 'clipboard') {
+      if (splitQuery().length > 0) {
+        setSplitQuery('');
+        void runSplitQuery('clipboard', '');
+        return;
+      }
+      if (clipFilter() !== 'all') {
+        applyClipFilter('all');
+        return;
+      }
+    }
     if (mode() === 'onboarding') {
       await finishOnboarding();
       return;
@@ -1148,10 +1181,26 @@ export default function App() {
       const items = splitItems();
       const count = items.length;
       const curItem = items[splitIdx()];
+      if (splitSource() === 'clipboard' && e.key === 'Tab') {
+        e.preventDefault();
+        const curIdx = CLIPBOARD_FILTER_KINDS.indexOf(clipFilter());
+        const step = e.shiftKey ? -1 : 1;
+        const nextKind =
+          CLIPBOARD_FILTER_KINDS[
+            (curIdx + step + CLIPBOARD_FILTER_KINDS.length) % CLIPBOARD_FILTER_KINDS.length
+          ];
+        applyClipFilter(nextKind);
+        return;
+      }
       if (curItem && splitSource() === 'clipboard') {
         if (e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'p') {
           e.preventDefault();
           void runDirectSecondaryAction('clipboard', curItem.id, 'toggle_pin');
+          return;
+        }
+        if (e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'o' && curItem.kind === 'url') {
+          e.preventDefault();
+          void runDirectSecondaryAction('clipboard', curItem.id, 'open_url');
           return;
         }
         if (e.metaKey && e.key === 'Backspace') {
@@ -1499,7 +1548,8 @@ export default function App() {
         summary: d.root.itemsCount(count),
         primary: count > 0 ? (isClip ? (clipCopy ? c.copy : c.paste) : f.insert) : c.back,
         primaryKeycap: count > 0 ? '↵' : '⎋',
-        secondary: count > 0 && !isClip ? f.copyOnly : null,
+        secondary:
+          count > 0 ? (isClip ? (clipCopy ? c.paste : f.copyOnly) : f.copyOnly) : null,
         secondaryKeycap: '⌘↵',
         danger: false,
       };
@@ -1795,7 +1845,7 @@ export default function App() {
       void api.streamFinishAction(canvasContent(), true);
     } else if (m === 'slots') {
       void submitSlots(true);
-    } else if (m === 'split' && splitSource() !== 'clipboard' && splitItems().length > 0) {
+    } else if (m === 'split' && splitItems().length > 0) {
       void executeSplitAt(splitIdx(), true);
     } else if (m === 'root' && armedConfirmId()) {
       void handleEsc();
@@ -1892,6 +1942,9 @@ export default function App() {
             items={splitItems()}
             selectedIndex={splitIdx()}
             preview={splitPreview()}
+            isClipboard={splitSource() === 'clipboard'}
+            kindFilter={clipFilter()}
+            onKindFilterChange={applyClipFilter}
             onSelect={setSplitIdx}
             onExecute={(idx, secondary) => void executeSplitAt(idx, secondary)}
             onCopyColor={(fmt) => {

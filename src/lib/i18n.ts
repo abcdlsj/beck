@@ -135,6 +135,15 @@ const EN = {
     metaSource: 'Source',
     metaRecorded: 'Recorded',
     metaSize: 'Size',
+    filters: {
+      all: 'All',
+      pinned: 'Pinned',
+      text: 'Text',
+      image: 'Image',
+      url: 'Link',
+      color: 'Color',
+    },
+    filterTabTip: 'Tab to switch filter',
   },
 
   stream: {
@@ -552,6 +561,15 @@ const ZH: typeof EN = {
     metaSource: '来源',
     metaRecorded: '记录时间',
     metaSize: '大小',
+    filters: {
+      all: '全部',
+      pinned: '置顶',
+      text: '文本',
+      image: '图片',
+      url: '链接',
+      color: '色值',
+    },
+    filterTabTip: '按 Tab 切换类型筛选',
   },
 
   stream: {

@@ -5,10 +5,24 @@ import { createPointerMoveGuard, createScrollIndicator } from '../lib/ui';
 import { t } from '../lib/i18n';
 import { CopyIcon, PinIcon, SplitKindIcon } from './Icons';
 
+export const CLIPBOARD_FILTER_KINDS = [
+  'all',
+  'pinned',
+  'text',
+  'image',
+  'url',
+  'color',
+] as const;
+
+export type ClipboardFilterKind = (typeof CLIPBOARD_FILTER_KINDS)[number];
+
 interface SplitInspectorProps {
   items: SplitListItem[];
   selectedIndex: number;
   preview: SplitPreviewResponse | null;
+  isClipboard?: boolean;
+  kindFilter?: ClipboardFilterKind;
+  onKindFilterChange?: (kind: ClipboardFilterKind) => void;
   onSelect: (idx: number) => void;
   onExecute: (idx: number, secondary: boolean) => void;
   onCopyColor?: (format: 'hex' | 'rgb' | 'hsl' | 'oklch') => void;
@@ -44,56 +58,75 @@ export function SplitInspector(props: SplitInspectorProps) {
 
   return (
     <div class="split-stage">
-      <div
-        ref={leftRef}
-        class="split-left scroll-area"
-        onScroll={() => leftScroll.onScroll(leftRef)}
-      >
-        <Show
-          when={props.items.length > 0}
-          fallback={
-            <div class="split-empty-state">{t().split.noEntries}</div>
-          }
-        >
-          <For each={props.items}>
-            {(item, i) => (
-              <div
-                data-split-idx={i()}
-                class="split-item"
-                classList={{ selected: props.selectedIndex === i() }}
-                onMouseMove={(e) => {
-                  if (pointerGuard.moved(e)) props.onSelect(i());
-                }}
-                onClick={(e) => props.onExecute(i(), e.metaKey)}
-              >
-                <span class="split-item-icon">
-                  <Show
-                    when={item.color_hex}
-                    fallback={<SplitKindIcon kind={item.kind} />}
-                  >
-                    {(hex) => (
-                      <span
-                        class="row-color-dot"
-                        style={{ background: hex(), width: '11px', height: '11px' }}
-                      />
-                    )}
-                  </Show>
-                </span>
-                <span class="split-item-title">{item.title}</span>
-                <span class="split-item-meta">
-                  <Show when={item.pinned}>
-                    <span class="split-item-pin-icon" title={t().split.pinned}>
-                      <PinIcon />
-                    </span>
-                  </Show>
-                  <Show when={item.time_label}>
-                    <span class="split-item-time tabular">{item.time_label}</span>
-                  </Show>
-                </span>
-              </div>
-            )}
-          </For>
+      <div class="split-left-col">
+        <Show when={props.isClipboard}>
+          <div class="split-filter-bar" title={t().split.filterTabTip}>
+            <For each={CLIPBOARD_FILTER_KINDS}>
+              {(kind) => (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  class="split-filter-chip"
+                  classList={{ active: (props.kindFilter ?? 'all') === kind }}
+                  onClick={() => props.onKindFilterChange?.(kind)}
+                >
+                  {t().split.filters[kind]}
+                </button>
+              )}
+            </For>
+          </div>
         </Show>
+        <div
+          ref={leftRef}
+          class="split-left scroll-area"
+          onScroll={() => leftScroll.onScroll(leftRef)}
+        >
+          <Show
+            when={props.items.length > 0}
+            fallback={
+              <div class="split-empty-state">{t().split.noEntries}</div>
+            }
+          >
+            <For each={props.items}>
+              {(item, i) => (
+                <div
+                  data-split-idx={i()}
+                  class="split-item"
+                  classList={{ selected: props.selectedIndex === i() }}
+                  onMouseMove={(e) => {
+                    if (pointerGuard.moved(e)) props.onSelect(i());
+                  }}
+                  onClick={(e) => props.onExecute(i(), e.metaKey)}
+                >
+                  <span class="split-item-icon">
+                    <Show
+                      when={item.color_hex}
+                      fallback={<SplitKindIcon kind={item.kind} />}
+                    >
+                      {(hex) => (
+                        <span
+                          class="row-color-dot"
+                          style={{ background: hex(), width: '11px', height: '11px' }}
+                        />
+                      )}
+                    </Show>
+                  </span>
+                  <span class="split-item-title">{item.title}</span>
+                  <span class="split-item-meta">
+                    <Show when={item.pinned}>
+                      <span class="split-item-pin-icon" title={t().split.pinned}>
+                        <PinIcon />
+                      </span>
+                    </Show>
+                    <Show when={item.time_label}>
+                      <span class="split-item-time tabular">{item.time_label}</span>
+                    </Show>
+                  </span>
+                </div>
+              )}
+            </For>
+          </Show>
+        </div>
       </div>
 
       <div class="split-right">
