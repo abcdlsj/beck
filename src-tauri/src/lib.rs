@@ -127,8 +127,13 @@ fn execute_fallback(
         )
         .to_string();
         let url = tpl.replace("{{query}}", &encoded);
-        daemon.hide_panel(&app);
-        daemon.platform.open_url(&url).map_err(|e| e.to_string())?;
+        let target_bid = beck_platform::panel::bundle_id_for_url(&url);
+        let platform = Arc::clone(&daemon.platform);
+        daemon.hide_panel_and_launch_external(&app, target_bid, move || {
+            if let Err(e) = platform.open_url(&url) {
+                tracing::warn!("open_url fallback failed: {e}");
+            }
+        });
         return Ok(ExecuteResponse::Done {
             hide_panel: true,
             feedback: None,
@@ -390,15 +395,17 @@ async fn execute_secondary_action(
                 .db
                 .load_clipboard_full_text(&entry)
                 .map_err(|e| e.to_string())?;
-            let url = full.trim();
+            let url = full.trim().to_string();
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 return Err("Selected entry is not a URL".into());
             }
-            daemon.hide_panel(&app);
-            daemon
-                .platform
-                .open_url(url)
-                .map_err(|e| e.to_string())?;
+            let target_bid = beck_platform::panel::bundle_id_for_url(&url);
+            let platform = Arc::clone(&daemon.platform);
+            daemon.hide_panel_and_launch_external(&app, target_bid, move || {
+                if let Err(e) = platform.open_url(&url) {
+                    tracing::warn!("open_url failed: {e}");
+                }
+            });
             Ok("Opened URL".into())
         }
         "pin_alias" => {
@@ -454,11 +461,17 @@ async fn execute_secondary_action(
             if let Some(entry) = daemon.search.read().get_entry(&item_id).cloned()
                 && let CatalogPayload::App(app_info) = entry.payload
             {
-                daemon.hide_panel(&app);
-                daemon
-                    .platform
-                    .launch_application(&app_info.path)
-                    .map_err(|e| e.to_string())?;
+                let path = app_info.path.clone();
+                let target_bid = app_info
+                    .bundle_id
+                    .clone()
+                    .or_else(|| beck_platform::panel::bundle_id_for_target_path(&path));
+                let platform = Arc::clone(&daemon.platform);
+                daemon.hide_panel_and_launch_external(&app, target_bid, move || {
+                    if let Err(e) = platform.launch_application(&path) {
+                        tracing::warn!("launch_application failed: {e}");
+                    }
+                });
                 return Ok("Launched".into());
             }
             Err("App not found".into())
@@ -467,11 +480,17 @@ async fn execute_secondary_action(
             if let Some(entry) = daemon.search.read().get_entry(&item_id).cloned()
                 && let CatalogPayload::App(app_info) = entry.payload
             {
-                daemon.hide_panel(&app);
-                daemon
-                    .platform
-                    .reveal_in_finder(&app_info.path)
-                    .map_err(|e| e.to_string())?;
+                let path = app_info.path.clone();
+                let platform = Arc::clone(&daemon.platform);
+                daemon.hide_panel_and_launch_external(
+                    &app,
+                    Some("com.apple.finder".to_string()),
+                    move || {
+                        if let Err(e) = platform.reveal_in_finder(&path) {
+                            tracing::warn!("reveal_in_finder failed: {e}");
+                        }
+                    },
+                );
                 return Ok("Revealed in Finder".into());
             }
             Err("App not found".into())
@@ -494,11 +513,17 @@ async fn execute_secondary_action(
                 && let CatalogPayload::App(app_info) = entry.payload
                 && let Some(parent) = app_info.path.parent()
             {
-                daemon.hide_panel(&app);
-                daemon
-                    .platform
-                    .open_in_terminal(parent)
-                    .map_err(|e| e.to_string())?;
+                let dir = parent.to_path_buf();
+                let platform = Arc::clone(&daemon.platform);
+                daemon.hide_panel_and_launch_external(
+                    &app,
+                    Some("com.apple.Terminal".to_string()),
+                    move || {
+                        if let Err(e) = platform.open_in_terminal(&dir) {
+                            tracing::warn!("open_in_terminal failed: {e}");
+                        }
+                    },
+                );
                 return Ok("Opened in Terminal".into());
             }
             Err("Directory unavailable".into())
@@ -521,21 +546,26 @@ async fn execute_secondary_action(
                 })
             };
             if let Some(p) = path {
-                daemon.hide_panel(&app);
-                daemon
-                    .platform
-                    .launch_application(&p)
-                    .map_err(|e| e.to_string())?;
+                let target_bid = beck_platform::panel::bundle_id_for_target_path(&p);
+                let platform = Arc::clone(&daemon.platform);
+                daemon.hide_panel_and_launch_external(&app, target_bid, move || {
+                    if let Err(e) = platform.launch_application(&p) {
+                        tracing::warn!("open_source failed: {e}");
+                    }
+                });
                 return Ok("Opened source".into());
             }
             Err("Source file not found".into())
         }
         "open_config" => {
-            daemon.hide_panel(&app);
-            daemon
-                .platform
-                .launch_application(&daemon.paths.config_file())
-                .map_err(|e| e.to_string())?;
+            let cfg_path = daemon.paths.config_file();
+            let target_bid = beck_platform::panel::bundle_id_for_target_path(&cfg_path);
+            let platform = Arc::clone(&daemon.platform);
+            daemon.hide_panel_and_launch_external(&app, target_bid, move || {
+                if let Err(e) = platform.launch_application(&cfg_path) {
+                    tracing::warn!("open_config failed: {e}");
+                }
+            });
             Ok("Opened config.toml".into())
         }
         _ if action_id.starts_with("copy_color:") => {
@@ -582,8 +612,13 @@ async fn execute_secondary_action(
                 return Ok("Copied".into());
             }
             if let Some(url) = found.open_url {
-                daemon.hide_panel(&app);
-                daemon.platform.open_url(&url).map_err(|e| e.to_string())?;
+                let target_bid = beck_platform::panel::bundle_id_for_url(&url);
+                let platform = Arc::clone(&daemon.platform);
+                daemon.hide_panel_and_launch_external(&app, target_bid, move || {
+                    if let Err(e) = platform.open_url(&url) {
+                        tracing::warn!("script open_url failed: {e}");
+                    }
+                });
                 return Ok("Opened".into());
             }
             if let Some(cmd) = found.command {
@@ -713,11 +748,15 @@ fn set_panel_theme(app: AppHandle, dark: bool) {
 
 #[tauri::command]
 fn open_config_file(app: AppHandle, daemon: State<'_, Arc<BeckDaemon>>) -> Result<(), String> {
-    daemon.hide_panel(&app);
-    daemon
-        .platform
-        .launch_application(&daemon.paths.config_file())
-        .map_err(|e| e.to_string())
+    let cfg_path = daemon.paths.config_file();
+    let target_bid = beck_platform::panel::bundle_id_for_target_path(&cfg_path);
+    let platform = Arc::clone(&daemon.platform);
+    daemon.hide_panel_and_launch_external(&app, target_bid, move || {
+        if let Err(e) = platform.launch_application(&cfg_path) {
+            tracing::warn!("open_config_file failed: {e}");
+        }
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -885,8 +924,14 @@ fn open_external_url(
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return Err("Refusing non-HTTP external URL".into());
     }
-    daemon.hide_panel(&app);
-    daemon.platform.open_url(&url).map_err(|e| e.to_string())
+    let target_bid = beck_platform::panel::bundle_id_for_url(&url);
+    let platform = Arc::clone(&daemon.platform);
+    daemon.hide_panel_and_launch_external(&app, target_bid, move || {
+        if let Err(e) = platform.open_url(&url) {
+            tracing::warn!("open_external_url failed: {e}");
+        }
+    });
+    Ok(())
 }
 
 #[tauri::command]

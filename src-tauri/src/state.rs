@@ -1096,7 +1096,12 @@ impl BeckDaemon {
         self.spawn_wake_app_freshness_check(app_handle.clone());
     }
 
-    pub fn hide_panel(&self, app_handle: &AppHandle) {
+    /// Hides the panel with an explicit focus-handoff policy.
+    pub fn hide_panel_with_policy(
+        &self,
+        app_handle: &AppHandle,
+        policy: beck_platform::panel::HideFocusPolicy,
+    ) {
         self.dismissed_by_blur
             .store(false, std::sync::atomic::Ordering::SeqCst);
         self.runner.cancel_active();
@@ -1108,12 +1113,61 @@ impl BeckDaemon {
             if let Some(win) = handle_ui.get_webview_window("main") {
                 if let Ok(ns_win) = win.ns_window() {
                     unsafe {
-                        beck_platform::panel::hide_panel(ns_win);
+                        beck_platform::panel::hide_panel_with_policy(ns_win, policy);
                     }
                 } else {
                     let _ = win.hide();
                 }
             }
+        });
+    }
+
+    /// Hides the panel and returns focus to the previously active application
+    /// (for Esc dismissal, clipboard paste, snippet injection, and window tiling).
+    pub fn hide_panel(&self, app_handle: &AppHandle) {
+        self.hide_panel_with_policy(
+            app_handle,
+            beck_platform::panel::HideFocusPolicy::RestorePreviousApp,
+        );
+    }
+
+    /// Hides the panel without restoring the previous app, cooperatively yields macOS 14+
+    /// activation to `target_bundle_id`, and invokes `launch` sequentially on the main thread
+    /// right after `orderOut(None)` so the launched app takes foreground cleanly without bounce.
+    pub fn hide_panel_and_launch_external<F>(
+        &self,
+        app_handle: &AppHandle,
+        target_bundle_id: Option<String>,
+        launch: F,
+    ) where
+        F: FnOnce() + Send + 'static,
+    {
+        self.dismissed_by_blur
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.runner.cancel_active();
+        if let Some(ref tap) = *self.event_tap_state.read() {
+            tap.set_panel_visible(false);
+        }
+        let handle_ui = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            if let Some(bid) = target_bundle_id.as_deref() {
+                unsafe {
+                    beck_platform::panel::yield_activation_to_bundle_id(bid);
+                }
+            }
+            if let Some(win) = handle_ui.get_webview_window("main") {
+                if let Ok(ns_win) = win.ns_window() {
+                    unsafe {
+                        beck_platform::panel::hide_panel_with_policy(
+                            ns_win,
+                            beck_platform::panel::HideFocusPolicy::YieldFocus,
+                        );
+                    }
+                } else {
+                    let _ = win.hide();
+                }
+            }
+            launch();
         });
     }
 
@@ -1658,12 +1712,29 @@ impl BeckDaemon {
 
         match entry.payload {
             CatalogPayload::App(app) => {
+                let platform = Arc::clone(&self.platform);
+                let path = app.path.clone();
                 if secondary {
-                    self.platform.reveal_in_finder(&app.path)?;
+                    self.hide_panel_and_launch_external(
+                        app_handle,
+                        Some("com.apple.finder".to_string()),
+                        move || {
+                            if let Err(e) = platform.reveal_in_finder(&path) {
+                                tracing::warn!("reveal_in_finder failed: {e}");
+                            }
+                        },
+                    );
                 } else {
-                    self.platform.launch_application(&app.path)?;
+                    let target_bid = app
+                        .bundle_id
+                        .clone()
+                        .or_else(|| beck_platform::panel::bundle_id_for_target_path(&path));
+                    self.hide_panel_and_launch_external(app_handle, target_bid, move || {
+                        if let Err(e) = platform.launch_application(&path) {
+                            tracing::warn!("launch_application failed: {e}");
+                        }
+                    });
                 }
-                self.hide_panel(app_handle);
                 Ok(ExecuteResponse::Done {
                     hide_panel: true,
                     feedback: None,
@@ -1681,12 +1752,34 @@ impl BeckDaemon {
             CatalogPayload::System(action) => {
                 let hid_before = action.hide_before_execute();
                 if hid_before {
-                    self.hide_panel(app_handle);
+                    if matches!(action, beck_core::platform_api::SystemAction::OpenTrash) {
+                        let platform = Arc::clone(&self.platform);
+                        self.hide_panel_and_launch_external(
+                            app_handle,
+                            Some("com.apple.finder".to_string()),
+                            move || {
+                                if let Err(e) = platform.execute_system_action(action) {
+                                    tracing::warn!("open_trash failed: {e}");
+                                }
+                            },
+                        );
+                        return Ok(ExecuteResponse::Done {
+                            hide_panel: true,
+                            feedback: Some("Opened Trash".into()),
+                        });
+                    }
+                    self.hide_panel_with_policy(
+                        app_handle,
+                        beck_platform::panel::HideFocusPolicy::YieldFocus,
+                    );
                     std::thread::sleep(std::time::Duration::from_millis(35));
                 }
                 let outcome = self.platform.execute_system_action(action)?;
                 if outcome.hide_panel && !hid_before {
-                    self.hide_panel(app_handle);
+                    self.hide_panel_with_policy(
+                        app_handle,
+                        beck_platform::panel::HideFocusPolicy::YieldFocus,
+                    );
                 }
                 Ok(ExecuteResponse::Done {
                     hide_panel: outcome.hide_panel,
@@ -1713,8 +1806,14 @@ impl BeckDaemon {
             CatalogPayload::OpenStats => Ok(ExecuteResponse::EnterStats),
             CatalogPayload::OpenUninstall => Ok(ExecuteResponse::EnterUninstall { app_id: None }),
             CatalogPayload::OpenConfigFile => {
-                self.platform.launch_application(&self.paths.config_file())?;
-                self.hide_panel(app_handle);
+                let cfg_path = self.paths.config_file();
+                let target_bid = beck_platform::panel::bundle_id_for_target_path(&cfg_path);
+                let platform = Arc::clone(&self.platform);
+                self.hide_panel_and_launch_external(app_handle, target_bid, move || {
+                    if let Err(e) = platform.launch_application(&cfg_path) {
+                        tracing::warn!("open config failed: {e}");
+                    }
+                });
                 Ok(ExecuteResponse::Done {
                     hide_panel: true,
                     feedback: None,
@@ -1796,11 +1895,18 @@ impl BeckDaemon {
                     encoded_args.insert(k, enc);
                 }
                 let rendered = render_template(&ql.url_template, &ctx, &encoded_args, None);
-                self.hide_panel(app_handle);
                 if secondary {
+                    self.hide_panel(app_handle);
                     self.platform.write_clipboard_text(&rendered.text)?;
                 } else {
-                    self.platform.open_url(&rendered.text)?;
+                    let target_bid = beck_platform::panel::bundle_id_for_url(&rendered.text);
+                    let platform = Arc::clone(&self.platform);
+                    let url = rendered.text;
+                    self.hide_panel_and_launch_external(app_handle, target_bid, move || {
+                        if let Err(e) = platform.open_url(&url) {
+                            tracing::warn!("open_url failed: {e}");
+                        }
+                    });
                 }
                 Ok(ExecuteResponse::Done {
                     hide_panel: true,

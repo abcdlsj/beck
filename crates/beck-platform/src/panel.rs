@@ -1,4 +1,16 @@
 use anyhow::Result;
+use std::path::Path;
+
+/// Explicit focus-transfer intent when hiding the Beck launcher panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HideFocusPolicy {
+    /// Return foreground focus to the app that was active right before Beck woke
+    /// (e.g. Esc cancel, clipboard paste, snippet injection, window tiling).
+    RestorePreviousApp,
+    /// Hide the panel without re-activating the previous app, allowing a newly launched
+    /// target application or user-clicked window to take foreground cleanly.
+    YieldFocus,
+}
 
 /// Default panel width (760px balanced layout).
 pub const PANEL_WIDTH: f64 = 760.0;
@@ -54,7 +66,9 @@ mod mac {
         NSScreen, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
         NSVisualEffectView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
     };
-    use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString};
+    use objc2_foundation::{
+        MainThreadMarker, NSBundle, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
+    };
     use std::sync::atomic::{AtomicI32, Ordering};
 
     #[link(name = "WebKit", kind = "framework")]
@@ -73,6 +87,10 @@ mod mac {
         }
     }
 
+    pub fn clear_previous_frontmost_app() {
+        PREVIOUS_APP_PID.store(0, Ordering::SeqCst);
+    }
+
     pub fn is_beck_frontmost() -> bool {
         let my_pid = std::process::id() as i32;
         NSWorkspace::sharedWorkspace()
@@ -81,15 +99,88 @@ mod mac {
             .unwrap_or(false)
     }
 
+    /// Cooperatively yields macOS 14+ activation permission from Beck to a running application
+    /// when supported by the OS, preventing focus-stealing rejections.
+    unsafe fn yield_activation_to_running_app(
+        mtm: MainThreadMarker,
+        target: &NSRunningApplication,
+    ) {
+        let ns_app = NSApplication::sharedApplication(mtm);
+        if ns_app.respondsToSelector(sel!(yieldActivationToApplication:)) {
+            ns_app.yieldActivationToApplication(target);
+        }
+    }
+
+    /// Cooperatively yields macOS 14+ activation permission from Beck to a target bundle ID
+    /// (preferring the live `NSRunningApplication` when already running, or yielding by bundle ID
+    /// for cold launches such as apps that defer showing their first window).
+    ///
+    /// # Safety
+    /// Must be called on the macOS main thread.
+    pub unsafe fn yield_activation_to_bundle_id(bundle_id: &str) {
+        let trimmed = bundle_id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let ns_bid = NSString::from_str(trimmed);
+        let running = NSRunningApplication::runningApplicationsWithBundleIdentifier(&ns_bid);
+        for app in running.iter() {
+            if !app.isTerminated() {
+                unsafe {
+                    yield_activation_to_running_app(mtm, &app);
+                }
+                return;
+            }
+        }
+        let ns_app = NSApplication::sharedApplication(mtm);
+        if ns_app.respondsToSelector(sel!(yieldActivationToApplicationWithBundleIdentifier:)) {
+            ns_app.yieldActivationToApplicationWithBundleIdentifier(&ns_bid);
+        }
+    }
+
     pub fn restore_previous_frontmost_app() {
         let pid = PREVIOUS_APP_PID.load(Ordering::SeqCst);
         if pid > 0
             && let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
         {
+            if let Some(mtm) = MainThreadMarker::new() {
+                unsafe {
+                    yield_activation_to_running_app(mtm, &app);
+                }
+            }
             #[allow(deprecated)]
             let opts = NSApplicationActivationOptions::ActivateIgnoringOtherApps;
             let _ = app.activateWithOptions(opts);
         }
+    }
+
+    /// Resolves the target application's bundle identifier for an `.app` bundle or document path.
+    pub fn bundle_id_for_target_path(path: &Path) -> Option<String> {
+        let path_str = path.to_str()?;
+        let ns_path = NSString::from_str(path_str);
+        let file_url = NSURL::fileURLWithPath(&ns_path);
+        let is_app_bundle = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"));
+        let app_url = if is_app_bundle {
+            Some(file_url)
+        } else {
+            NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&file_url)
+        }?;
+        NSBundle::bundleWithURL(&app_url)
+            .and_then(|bundle| bundle.bundleIdentifier())
+            .map(|bid| bid.to_string())
+    }
+
+    /// Resolves the default handler application's bundle identifier for an external URL.
+    pub fn bundle_id_for_url(url: &str) -> Option<String> {
+        let ns_url = NSURL::URLWithString(&NSString::from_str(url))?;
+        let app_url = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&ns_url)?;
+        NSBundle::bundleWithURL(&app_url)
+            .and_then(|bundle| bundle.bundleIdentifier())
+            .map(|bid| bid.to_string())
     }
 
     /// Configures a Tauri NSWindow as a floating Accessory panel with:
@@ -404,18 +495,19 @@ mod mac {
         win.orderFrontRegardless();
     }
 
-    /// Hides the panel without destroying the WebView and restores focus to the previous app.
+    /// Hides the panel without destroying the WebView, applying the explicit focus policy.
     ///
     /// # Safety
     /// Must be called on the main thread with a valid `NSWindow*`.
-    pub unsafe fn hide_panel(ns_window_ptr: *mut c_void, restore_prev_app: bool) {
+    pub unsafe fn hide_panel(ns_window_ptr: *mut c_void, policy: HideFocusPolicy) {
         if ns_window_ptr.is_null() {
             return;
         }
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
         win.orderOut(None);
-        if restore_prev_app {
-            restore_previous_frontmost_app();
+        match policy {
+            HideFocusPolicy::RestorePreviousApp => restore_previous_frontmost_app(),
+            HideFocusPolicy::YieldFocus => clear_previous_frontmost_app(),
         }
     }
 }
@@ -423,6 +515,47 @@ mod mac {
 pub fn remember_previous_frontmost_app() {
     #[cfg(target_os = "macos")]
     mac::remember_previous_frontmost_app();
+}
+
+/// Resolves the target application's bundle identifier for an `.app` bundle or file path.
+pub fn bundle_id_for_target_path(path: &Path) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::bundle_id_for_target_path(path)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Resolves the default handler application's bundle identifier for an external URL.
+pub fn bundle_id_for_url(url: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::bundle_id_for_url(url)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = url;
+        None
+    }
+}
+
+/// Cooperatively yields macOS 14+ activation permission from Beck to the target bundle ID.
+///
+/// # Safety
+/// Must be called on the macOS main thread.
+pub unsafe fn yield_activation_to_bundle_id(bundle_id: &str) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        mac::yield_activation_to_bundle_id(bundle_id);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = bundle_id;
+    }
 }
 
 /// Returns true only when Beck itself is currently the active frontmost application.
@@ -509,31 +642,41 @@ pub unsafe fn show_panel_non_activating(ns_window_ptr: *mut core::ffi::c_void) {
     }
 }
 
+/// Hides the panel with an explicit focus-handoff policy.
+///
 /// # Safety
 /// `ns_window_ptr` must be a valid `NSWindow*` on the macOS main thread.
-pub unsafe fn hide_panel(ns_window_ptr: *mut core::ffi::c_void) {
+pub unsafe fn hide_panel_with_policy(
+    ns_window_ptr: *mut core::ffi::c_void,
+    policy: HideFocusPolicy,
+) {
     #[cfg(target_os = "macos")]
     unsafe {
-        mac::hide_panel(ns_window_ptr, true);
+        mac::hide_panel(ns_window_ptr, policy);
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = ns_window_ptr;
+        let _ = (ns_window_ptr, policy);
     }
 }
 
-/// Hides the panel without restoring the previous app (used when user clicked into another app).
+/// Hides the panel and restores focus to the previously active application.
+///
+/// # Safety
+/// `ns_window_ptr` must be a valid `NSWindow*` on the macOS main thread.
+pub unsafe fn hide_panel(ns_window_ptr: *mut core::ffi::c_void) {
+    unsafe {
+        hide_panel_with_policy(ns_window_ptr, HideFocusPolicy::RestorePreviousApp);
+    }
+}
+
+/// Hides the panel without restoring the previous app (used when yielding focus to another app).
 ///
 /// # Safety
 /// `ns_window_ptr` must be a valid `NSWindow*` on the macOS main thread.
 pub unsafe fn hide_panel_without_restoring(ns_window_ptr: *mut core::ffi::c_void) {
-    #[cfg(target_os = "macos")]
     unsafe {
-        mac::hide_panel(ns_window_ptr, false);
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = ns_window_ptr;
+        hide_panel_with_policy(ns_window_ptr, HideFocusPolicy::YieldFocus);
     }
 }
 
@@ -581,5 +724,17 @@ mod tests {
                 assert!(disable_60fps_cap_on_preferences(&*prefs));
             }
         }
+    }
+
+    #[test]
+    fn bundle_id_resolution_handles_system_apps_and_http_urls() {
+        let finder = std::path::Path::new("/System/Library/CoreServices/Finder.app");
+        if finder.exists() {
+            assert_eq!(
+                super::bundle_id_for_target_path(finder).as_deref(),
+                Some("com.apple.finder")
+            );
+        }
+        assert!(super::bundle_id_for_url("https://example.com").is_some());
     }
 }

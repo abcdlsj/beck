@@ -99,21 +99,45 @@ impl PlatformApi for MacPlatform {
     }
 
     fn launch_application(&self, path: &Path) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            if mac_launch::launch_path(path) {
+                return Ok(());
+            }
+        }
         Command::new("open").arg(path).spawn()?;
         Ok(())
     }
 
     fn reveal_in_finder(&self, path: &Path) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            if mac_launch::reveal_in_finder(path) {
+                return Ok(());
+            }
+        }
         Command::new("open").arg("-R").arg(path).spawn()?;
         Ok(())
     }
 
     fn open_url(&self, url: &str) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            if mac_launch::open_url(url) {
+                return Ok(());
+            }
+        }
         Command::new("open").arg(url).spawn()?;
         Ok(())
     }
 
     fn open_in_terminal(&self, dir: &Path) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            if mac_launch::open_in_terminal(dir) {
+                return Ok(());
+            }
+        }
         Command::new("open")
             .arg("-a")
             .arg("Terminal")
@@ -128,5 +152,82 @@ impl PlatformApi for MacPlatform {
 
     fn keychain_set(&self, account: &str, secret: &[u8]) -> Result<()> {
         keychain::keychain_set(account, secret)
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) mod mac_launch {
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceOpenConfiguration};
+    use objc2_foundation::{NSArray, NSString, NSURL};
+    use std::path::Path;
+
+    fn file_url(path: &Path) -> Option<objc2::rc::Retained<NSURL>> {
+        let s = path.to_str()?;
+        Some(NSURL::fileURLWithPath(&NSString::from_str(s)))
+    }
+
+    fn activating_config() -> objc2::rc::Retained<NSWorkspaceOpenConfiguration> {
+        let cfg = NSWorkspaceOpenConfiguration::configuration();
+        cfg.setActivates(true);
+        cfg
+    }
+
+    /// Launches an `.app` bundle or opens a file/folder via native `NSWorkspace` with
+    /// `activates = true` (zero fork/exec overhead and proper macOS 14+ activation handoff).
+    pub fn launch_path(path: &Path) -> bool {
+        let Some(url) = file_url(path) else {
+            return false;
+        };
+        let ws = NSWorkspace::sharedWorkspace();
+        let cfg = activating_config();
+        let is_app_bundle = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"));
+        if is_app_bundle {
+            ws.openApplicationAtURL_configuration_completionHandler(&url, &cfg, None);
+        } else {
+            ws.openURL_configuration_completionHandler(&url, &cfg, None);
+        }
+        true
+    }
+
+    /// Reveals and selects `path` in Finder via native `NSWorkspace`.
+    pub fn reveal_in_finder(path: &Path) -> bool {
+        let Some(url) = file_url(path) else {
+            return false;
+        };
+        let urls = NSArray::from_retained_slice(&[url]);
+        NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&urls);
+        true
+    }
+
+    /// Opens an external URL in the default handler with `activates = true`.
+    pub fn open_url(url: &str) -> bool {
+        let Some(ns_url) = NSURL::URLWithString(&NSString::from_str(url)) else {
+            return false;
+        };
+        let cfg = activating_config();
+        NSWorkspace::sharedWorkspace()
+            .openURL_configuration_completionHandler(&ns_url, &cfg, None);
+        true
+    }
+
+    /// Opens `dir` in macOS Terminal via native `NSWorkspace`.
+    pub fn open_in_terminal(dir: &Path) -> bool {
+        let Some(dir_url) = file_url(dir) else {
+            return false;
+        };
+        let ws = NSWorkspace::sharedWorkspace();
+        let term_bid = NSString::from_str("com.apple.Terminal");
+        let Some(app_url) = ws.URLForApplicationWithBundleIdentifier(&term_bid) else {
+            return false;
+        };
+        let urls = NSArray::from_retained_slice(&[dir_url]);
+        let cfg = activating_config();
+        ws.openURLs_withApplicationAtURL_configuration_completionHandler(
+            &urls, &app_url, &cfg, None,
+        );
+        true
     }
 }

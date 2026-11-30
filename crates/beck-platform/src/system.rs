@@ -89,7 +89,9 @@ fn open_trash() -> Result<SystemActionOutcome> {
         .map(PathBuf::from)
         .ok_or_else(|| anyhow!("HOME directory not found"))?;
     let trash_dir = home.join(".Trash");
-    Command::new("open").arg(&trash_dir).spawn()?;
+    if !crate::mac_launch::launch_path(&trash_dir) {
+        Command::new("open").arg(&trash_dir).spawn()?;
+    }
     Ok(SystemActionOutcome {
         feedback: "Opened Trash".into(),
         hide_panel: true,
