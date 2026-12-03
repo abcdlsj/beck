@@ -43,6 +43,53 @@ jobs:
           APPLE_SIGNING_IDENTITY: "-"
         run: pnpm tauri build --bundles app,dmg
 
+      # Release notes are the single source of truth for both the GitHub release body
+      # and the in-app updater prompt (latest.json `notes`). Same convention as Zoet/Quiet:
+      #   1. the `## [<version>]` section of CHANGELOG.md, else
+      #   2. GitHub's auto-generated notes for the tag (never empty).
+      - name: Build release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - "$TAG" <<'PY' > changelog-section.md
+          import pathlib, re, sys
+
+          tag = sys.argv[1]
+          ver = tag.lstrip("v")
+          changelog = pathlib.Path("CHANGELOG.md")
+          if not changelog.exists():
+              sys.exit(0)
+
+          text = changelog.read_text(encoding="utf-8")
+          pattern = re.compile(
+              rf"^##\s+\[?v?{re.escape(ver)}\]?(?:\s+-.*)?\s*$",
+              re.MULTILINE,
+          )
+          match = pattern.search(text)
+          if not match:
+              sys.exit(0)
+
+          start = match.end()
+          next_heading = re.search(r"^##\s+", text[start:], re.MULTILINE)
+          body = text[start : start + next_heading.start()] if next_heading else text[start:]
+          print(body.strip())
+          PY
+
+          if [ -s changelog-section.md ]; then
+            echo "Using CHANGELOG.md section for ${TAG}"
+            cat changelog-section.md > release-notes.md
+          else
+            echo "No CHANGELOG.md section for ${TAG}; falling back to GitHub generated notes"
+            gh api "repos/$GH_REPO/releases/generate-notes" \
+              -f tag_name="$TAG" \
+              --jq '.body' > release-notes.md || true
+          fi
+
+          echo "--- release notes ---"
+          cat release-notes.md
+
       - name: Package release artifacts & signed update manifest
         id: pkg
         env:
@@ -67,6 +114,7 @@ jobs:
             --bundle-id dev.beck.launcher \
             --bundle-name Beck.app \
             --min-os 13.0 \
+            --notes-file release-notes.md \
             --out-dir release-assets \
             --asset "darwin-aarch64=release-assets/Beck-${TAG}-aarch64.app.zip"
           (cd release-assets && shasum -a 256 * > SHA256SUMS.txt)
@@ -75,5 +123,6 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          # CHANGELOG.md section when present, GitHub generated notes otherwise.
+          body_path: release-notes.md
           files: release-assets/*
