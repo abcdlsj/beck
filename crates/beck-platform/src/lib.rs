@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod event_tap;
 pub mod hotkey;
 pub mod keychain;
+pub mod launch_at_login;
 pub mod panel;
 pub mod permissions;
 pub mod process;

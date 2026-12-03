@@ -887,6 +887,11 @@ fn update_settings(
 }
 
 #[tauri::command]
+fn open_login_items_settings() -> Result<(), String> {
+    beck_platform::launch_at_login::open_login_items_settings().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_sync_status(daemon: State<'_, Arc<BeckDaemon>>) -> SyncStatusSnapshot {
     daemon.get_sync_status()
 }
@@ -1189,6 +1194,7 @@ pub fn run() {
             request_accessibility_permission,
             open_accessibility_settings,
             open_keyboard_shortcuts_settings,
+            open_login_items_settings,
             complete_onboarding,
         ])
         .on_window_event(move |window, event| {

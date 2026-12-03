@@ -133,6 +133,7 @@ export const api = {
     invoke<SystemPermissionsStatus>('request_accessibility_permission'),
   openAccessibilitySettings: () => invoke<void>('open_accessibility_settings'),
   openKeyboardShortcutsSettings: () => invoke<void>('open_keyboard_shortcuts_settings'),
+  openLoginItemsSettings: () => invoke<void>('open_login_items_settings'),
   completeOnboarding: () => invoke<void>('complete_onboarding'),
 };
 

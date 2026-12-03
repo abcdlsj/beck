@@ -81,6 +81,8 @@ export interface SettingsSnapshot {
   shuangpin_scheme: 'xiaohe' | 'microsoft' | 'none' | string;
   retention_days: number;
   clipboard_enter_action: 'paste' | 'copy' | string;
+  launch_at_login: boolean;
+  launch_at_login_status: 'enabled' | 'requires_approval' | 'disabled' | 'unavailable' | string;
   config_path: string;
 }
 
@@ -94,6 +96,7 @@ export interface SettingsPatch {
   shuangpin_scheme?: string;
   retention_days?: number;
   clipboard_enter_action?: 'paste' | 'copy' | string;
+  launch_at_login?: boolean;
 }
 
 export type SyncMode = 'off' | 'git' | 's3';

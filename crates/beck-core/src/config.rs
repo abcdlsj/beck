@@ -59,6 +59,7 @@ pub struct GeneralConfig {
     pub search_engine_url: String,
     pub default_ai_prompt: String,
     pub shuangpin_scheme: String,
+    pub launch_at_login: bool,
 }
 
 impl GeneralConfig {
@@ -91,6 +92,7 @@ impl Default for GeneralConfig {
             search_engine_url: "https://www.google.com/search?q={{query}}".to_string(),
             default_ai_prompt: "explain".to_string(),
             shuangpin_scheme: "xiaohe".to_string(),
+            launch_at_login: false,
         }
     }
 }

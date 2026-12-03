@@ -151,6 +151,8 @@ pub struct SettingsSnapshot {
     pub shuangpin_scheme: String,
     pub retention_days: u32,
     pub clipboard_enter_action: String,
+    pub launch_at_login: bool,
+    pub launch_at_login_status: String,
     pub config_path: String,
 }
 
@@ -165,6 +167,7 @@ pub struct SettingsPatch {
     pub shuangpin_scheme: Option<String>,
     pub retention_days: Option<u32>,
     pub clipboard_enter_action: Option<String>,
+    pub launch_at_login: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1509,6 +1512,7 @@ impl BeckDaemon {
 
     pub fn get_settings(&self) -> SettingsSnapshot {
         let ws = self.workspace.read();
+        let login_status = beck_platform::launch_at_login::status();
         SettingsSnapshot {
             language: ws.config.general.normalized_language().to_string(),
             theme: ws.config.general.theme.clone(),
@@ -1519,6 +1523,8 @@ impl BeckDaemon {
             shuangpin_scheme: ws.config.general.shuangpin_scheme.clone(),
             retention_days: ws.config.clipboard.retention_days,
             clipboard_enter_action: ws.config.clipboard.normalized_enter_action().to_string(),
+            launch_at_login: login_status.is_enabled(),
+            launch_at_login_status: login_status.as_str().to_string(),
             config_path: self.paths.config_file().to_string_lossy().to_string(),
         }
     }
@@ -1532,6 +1538,11 @@ impl BeckDaemon {
         let mut new_layout_size: Option<String> = None;
 
         let mut retention_changed = false;
+        let updated_login_status = if let Some(enabled) = patch.launch_at_login {
+            Some(beck_platform::launch_at_login::set_enabled(enabled)?)
+        } else {
+            None
+        };
         let snapshot = {
             let mut ws = self.workspace.write();
             if let Some(lang) = patch.language {
@@ -1599,7 +1610,12 @@ impl BeckDaemon {
                     ws.config.clipboard.enter_action = action;
                 }
             }
+            if let Some(login_status) = updated_login_status {
+                ws.config.general.launch_at_login = login_status.is_enabled();
+            }
             ws.config.save(&self.paths.config_file())?;
+            let login_status =
+                updated_login_status.unwrap_or_else(beck_platform::launch_at_login::status);
             SettingsSnapshot {
                 language: ws.config.general.normalized_language().to_string(),
                 theme: ws.config.general.theme.clone(),
@@ -1610,6 +1626,8 @@ impl BeckDaemon {
                 shuangpin_scheme: ws.config.general.shuangpin_scheme.clone(),
                 retention_days: ws.config.clipboard.retention_days,
                 clipboard_enter_action: ws.config.clipboard.normalized_enter_action().to_string(),
+                launch_at_login: login_status.is_enabled(),
+                launch_at_login_status: login_status.as_str().to_string(),
                 config_path: self.paths.config_file().to_string_lossy().to_string(),
             }
         };

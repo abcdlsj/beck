@@ -30,6 +30,7 @@ interface SettingsViewProps {
   onCopyConfigPath: () => void;
   onRequestAccessibility: () => void;
   onOpenAccessibilitySettings: () => void;
+  onOpenLoginItemsSettings: () => void;
   onOpenOnboarding: () => void;
   onCheckUpdates?: () => void;
   onTriggerUpdate?: () => void;
@@ -283,6 +284,43 @@ export function SettingsView(props: SettingsViewProps) {
             ? recordHint() || t().settings.hotkeyPressKeys
             : formatHotkeyDisplay(props.settings.hotkey)}
         </button>
+      </div>
+
+      <div class="settings-row">
+        <div class="settings-meta">
+          <div class="settings-label">
+            {t().settings.launchAtLoginLabel}
+            <Show when={props.settings.launch_at_login_status === 'requires_approval'}>
+              <span class="sync-pill">{t().settings.launchAtLoginApprovalBadge}</span>
+            </Show>
+          </div>
+          <div class="settings-desc">{t().settings.launchAtLoginDesc}</div>
+        </div>
+        <div class="settings-btn-pair">
+          <Show when={props.settings.launch_at_login_status === 'requires_approval'}>
+            <button
+              type="button"
+              class="settings-action-btn"
+              onClick={props.onOpenLoginItemsSettings}
+            >
+              {t().settings.launchAtLoginOpenSettingsBtn}
+            </button>
+          </Show>
+          <div class="segmented-group">
+            <For each={t().settings.launchAtLoginOptions}>
+              {(opt) => (
+                <button
+                  type="button"
+                  class="segmented-btn"
+                  classList={{ active: props.settings.launch_at_login === opt.value }}
+                  onClick={() => props.onUpdate({ launch_at_login: opt.value })}
+                >
+                  {opt.label}
+                </button>
+              )}
+            </For>
+          </div>
+        </div>
       </div>
 
       <div class="settings-row">

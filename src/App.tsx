@@ -131,6 +131,8 @@ export default function App() {
     shuangpin_scheme: 'xiaohe',
     retention_days: 30,
     clipboard_enter_action: 'copy',
+    launch_at_login: false,
+    launch_at_login_status: 'disabled',
     config_path: '~/.config/beck/config.toml',
   });
   const [syncStatus, setSyncStatus] = createSignal<SyncStatusSnapshot | null>(null);
@@ -997,6 +999,14 @@ export default function App() {
             ? t().settings.clipEnterOptions[1].label
             : t().settings.clipEnterOptions[0].label;
         showFeedback(t().feedback.clipEnterUpdated(label));
+      } else if (patch.launch_at_login !== undefined) {
+        if (next.launch_at_login_status === 'requires_approval') {
+          showFeedback(t().feedback.launchAtLoginRequiresApproval);
+        } else if (next.launch_at_login) {
+          showFeedback(t().feedback.launchAtLoginEnabled);
+        } else {
+          showFeedback(t().feedback.launchAtLoginDisabled);
+        }
       }
     } catch (err) {
       showFeedback(String(err), true);
@@ -2163,6 +2173,7 @@ export default function App() {
             }}
             onRequestAccessibility={() => void handleRequestAccessibility()}
             onOpenAccessibilitySettings={() => void handleOpenAccessibilitySettings()}
+            onOpenLoginItemsSettings={() => void api.openLoginItemsSettings()}
             onOpenOnboarding={() => void openOnboardingView(0)}
             onCheckUpdates={() => void updater.checkNow()}
             onTriggerUpdate={() => void updater.triggerUpdate()}
