@@ -12,6 +12,7 @@ interface HeaderBarProps {
   onboardingStep?: number;
   onOnboardingStepChange?: (step: number) => void;
   splitTitle: string;
+  splitPlaceholder?: string;
   canvasBadge: string;
   isStreaming: boolean;
   waitingFirstToken: boolean;
@@ -95,7 +96,7 @@ export function HeaderBar(props: HeaderBarProps) {
           type="text"
           spellcheck={false}
           autocomplete="off"
-          placeholder={t().header.filterPlaceholder(props.splitTitle)}
+          placeholder={props.splitPlaceholder ?? t().header.filterPlaceholder(props.splitTitle)}
           value={props.query}
           onInput={(e) => props.onQueryChange(e.currentTarget.value)}
         />

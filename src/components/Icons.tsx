@@ -216,6 +216,13 @@ export function SplitKindIcon(props: { kind: string }) {
           <line x1="7.75" y1="10" x2="11.5" y2="10" stroke-linecap="round" />
         </svg>
       );
+    case 'process':
+      return (
+        <svg width="13" height="13" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.25">
+          <rect x="3.5" y="3.5" width="8" height="8" rx="1.5" />
+          <path d="M5.75 1.75v1.75M9.25 1.75v1.75M5.75 11.5v1.75M9.25 11.5v1.75M1.75 5.75h1.75M1.75 9.25h1.75M11.5 5.75h1.75M11.5 9.25h1.75" stroke-linecap="round" />
+        </svg>
+      );
     default:
       return (
         <svg width="13" height="13" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.25">

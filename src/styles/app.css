@@ -948,6 +948,12 @@
   display: none;
 }
 
+.split-preview-body.process-preview .markdown-body pre.code-block,
+.split-preview-body.process-preview .markdown-body code {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
 .stream-caret {
   display: inline-block;
   width: 1.5px;

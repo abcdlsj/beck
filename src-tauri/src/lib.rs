@@ -331,6 +331,37 @@ async fn execute_split_item(
                 Ok("Inserted".into())
             }
         }
+        "processes" => {
+            let pid = item_id
+                .strip_prefix("proc:")
+                .and_then(|s| s.parse::<i32>().ok())
+                .ok_or_else(|| "Invalid process entry".to_string())?;
+            let proc_name = daemon
+                .get_running_processes_cached()
+                .into_iter()
+                .find(|p| p.pid == pid)
+                .map(|p| p.name)
+                .unwrap_or_else(|| format!("PID {pid}"));
+            let force = copy_only;
+            daemon
+                .platform
+                .terminate_process(pid, force)
+                .map_err(|e| e.to_string())?;
+            daemon.invalidate_process_scan_cache();
+            daemon.invalidate_port_scan_cache();
+            let sig = if force { "SIGKILL" } else { "SIGTERM" };
+            let _ = daemon.db.record_usage_event(beck_core::db::UsageEventInput {
+                event_type: "process_kill".into(),
+                category: "process".into(),
+                item_id: Some(item_id),
+                item_title: Some(format!("{proc_name} ({sig})")),
+                matched_alias: None,
+                query_len: 0,
+                frontmost_app: daemon.context.read().frontmost_app_name.clone(),
+                elapsed_ms: 0,
+            });
+            Ok(format!("Sent {sig} to {proc_name} (PID {pid})"))
+        }
         _ => Err("Unknown split source".into()),
     }
 }
@@ -430,32 +461,92 @@ async fn execute_secondary_action(
         }
         "kill_term" | "kill_force" => {
             let force = action_id == "kill_force";
-            if let Some(rest) = item_id.strip_prefix("port:")
-                && let Some((pid_s, _)) = rest.split_once(':')
-                && let Ok(pid) = pid_s.parse::<i32>()
-            {
+            let parsed_pid = if let Some(rest) = item_id.strip_prefix("port:") {
+                rest.split_once(':').and_then(|(pid_s, _)| pid_s.parse::<i32>().ok())
+            } else if let Some(pid_s) = item_id.strip_prefix("proc:") {
+                pid_s.parse::<i32>().ok()
+            } else {
+                None
+            };
+            if let Some(pid) = parsed_pid {
+                let proc_name = daemon
+                    .get_running_processes_cached()
+                    .into_iter()
+                    .find(|p| p.pid == pid)
+                    .map(|p| p.name);
                 daemon
                     .platform
                     .terminate_process(pid, force)
                     .map_err(|e| e.to_string())?;
-                return Ok(format!(
-                    "Sent {} to PID {pid}",
-                    if force { "SIGKILL" } else { "SIGTERM" }
-                ));
+                daemon.invalidate_process_scan_cache();
+                daemon.invalidate_port_scan_cache();
+                let sig = if force { "SIGKILL" } else { "SIGTERM" };
+                return Ok(match proc_name {
+                    Some(name) => format!("Sent {sig} to {name} (PID {pid})"),
+                    None => format!("Sent {sig} to PID {pid}"),
+                });
             }
-            Err("Invalid port entry".into())
+            Err("Invalid process entry".into())
         }
         "copy_pid" => {
-            if let Some(rest) = item_id.strip_prefix("port:")
-                && let Some((pid_s, _)) = rest.split_once(':')
-            {
+            let pid_s = if let Some(rest) = item_id.strip_prefix("port:") {
+                rest.split_once(':').map(|(p, _)| p)
+            } else {
+                item_id.strip_prefix("proc:")
+            };
+            if let Some(pid_s) = pid_s {
                 daemon
                     .platform
                     .write_clipboard_text(pid_s)
                     .map_err(|e| e.to_string())?;
                 return Ok(format!("Copied PID {pid_s}"));
             }
-            Err("Invalid port entry".into())
+            Err("Invalid process entry".into())
+        }
+        "copy_proc_path" => {
+            let pid = item_id
+                .strip_prefix("proc:")
+                .and_then(|s| s.parse::<i32>().ok())
+                .ok_or_else(|| "Invalid process entry".to_string())?;
+            let path = daemon
+                .get_running_processes_cached()
+                .into_iter()
+                .find(|p| p.pid == pid)
+                .and_then(|p| p.command_path)
+                .ok_or_else(|| "Executable path unavailable".to_string())?;
+            daemon
+                .platform
+                .write_clipboard_text(&path)
+                .map_err(|e| e.to_string())?;
+            Ok("Copied path".into())
+        }
+        "reveal_proc_finder" => {
+            let pid = item_id
+                .strip_prefix("proc:")
+                .and_then(|s| s.parse::<i32>().ok())
+                .ok_or_else(|| "Invalid process entry".to_string())?;
+            let path = daemon
+                .get_running_processes_cached()
+                .into_iter()
+                .find(|p| p.pid == pid)
+                .and_then(|p| p.command_path)
+                .ok_or_else(|| "Executable path unavailable".to_string())?;
+            let platform = Arc::clone(&daemon.platform);
+            let pb = std::path::PathBuf::from(path);
+            daemon.hide_panel_and_launch_external(
+                &app,
+                Some("com.apple.finder".to_string()),
+                move || {
+                    if let Err(e) = platform.reveal_in_finder(&pb) {
+                        tracing::warn!("reveal_in_finder failed: {e}");
+                    }
+                },
+            );
+            Ok("Revealed in Finder".into())
+        }
+        "refresh_processes" => {
+            daemon.invalidate_process_scan_cache();
+            Ok("Refreshed".into())
         }
         "launch" => {
             if let Some(entry) = daemon.search.read().get_entry(&item_id).cloned()

@@ -15,8 +15,8 @@ pub mod window_mgr;
 
 use anyhow::Result;
 use beck_core::platform_api::{
-    AppInfo, HarvestedContext, PlatformApi, PortProcessInfo, SystemAction, SystemActionOutcome,
-    WindowTileAction,
+    AppInfo, HarvestedContext, PlatformApi, PortProcessInfo, RunningProcessInfo, SystemAction,
+    SystemActionOutcome, WindowTileAction,
 };
 use std::path::Path;
 use std::process::Command;
@@ -88,6 +88,10 @@ impl PlatformApi for MacPlatform {
 
     fn scan_listening_ports(&self, filter_port: Option<u16>) -> Result<Vec<PortProcessInfo>> {
         process::scan_listening_ports(filter_port)
+    }
+
+    fn scan_running_processes(&self) -> Result<Vec<RunningProcessInfo>> {
+        process::scan_running_processes()
     }
 
     fn terminate_process(&self, pid: i32, force: bool) -> Result<()> {

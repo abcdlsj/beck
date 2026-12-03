@@ -127,6 +127,11 @@ const EN = {
   split: {
     clipboardTitle: 'Clipboard History',
     snippetsTitle: 'Snippets',
+    processesTitle: 'Kill Process',
+    processesPlaceholder: 'Filter by name, PID, or path…',
+    processesCount: (n: number) => `${n} ${n === 1 ? 'process' : 'processes'}`,
+    terminate: 'Terminate',
+    forceKill: 'Force Kill',
     noEntries: 'No matching entries',
     nothingSelected: 'Nothing selected',
     pinned: 'Pinned',
@@ -135,6 +140,9 @@ const EN = {
     metaSource: 'Source',
     metaRecorded: 'Recorded',
     metaSize: 'Size',
+    metaPid: 'PID',
+    metaMemory: 'Memory',
+    metaThreads: 'Threads',
     filters: {
       all: 'All',
       pinned: 'Pinned',
@@ -553,6 +561,11 @@ const ZH: typeof EN = {
   split: {
     clipboardTitle: '剪贴板历史',
     snippetsTitle: '文本片段',
+    processesTitle: '结束进程',
+    processesPlaceholder: '按进程名、PID 或路径筛选…',
+    processesCount: (n: number) => `共 ${n} 个进程`,
+    terminate: '温和终止',
+    forceKill: '强制结束',
     noEntries: '没有匹配记录',
     nothingSelected: '未选中任何条目',
     pinned: '已置顶',
@@ -561,6 +574,9 @@ const ZH: typeof EN = {
     metaSource: '来源',
     metaRecorded: '记录时间',
     metaSize: '大小',
+    metaPid: '进程 ID',
+    metaMemory: '内存占用',
+    metaThreads: '线程数',
     filters: {
       all: '全部',
       pinned: '置顶',
@@ -913,6 +929,10 @@ const ZH: typeof EN = {
     'builtin:uninstall': {
       title: '卸载应用',
       subtitle: '扫描应用本体与 ~/Library 残留并安全移至废纸篓',
+    },
+    'builtin:kill-process': {
+      title: '结束进程',
+      subtitle: '搜索运行中的进程并发送 SIGTERM / SIGKILL 终止',
     },
     'builtin:open-config': {
       title: '在编辑器中打开 config.toml',

@@ -34,6 +34,19 @@ pub struct PortProcessInfo {
     pub command_path: Option<String>,
 }
 
+/// Running OS process scanned natively via macOS libproc for the Kill Process command.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunningProcessInfo {
+    pub pid: i32,
+    pub ppid: i32,
+    pub uid: u32,
+    pub name: String,
+    pub rss_bytes: u64,
+    pub threads: i32,
+    pub command_path: Option<String>,
+    pub command_line: Option<String>,
+}
+
 /// Built-in zero-lag window management actions (Section 4.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -233,6 +246,7 @@ pub trait PlatformApi: Send + Sync {
     fn tile_frontmost_window(&self, action: WindowTileAction) -> Result<()>;
     fn execute_system_action(&self, action: SystemAction) -> Result<SystemActionOutcome>;
     fn scan_listening_ports(&self, filter_port: Option<u16>) -> Result<Vec<PortProcessInfo>>;
+    fn scan_running_processes(&self) -> Result<Vec<RunningProcessInfo>>;
     fn terminate_process(&self, pid: i32, force: bool) -> Result<()>;
     fn discover_applications(&self, icon_cache_dir: &std::path::Path) -> Result<Vec<AppInfo>>;
     fn launch_application(&self, path: &std::path::Path) -> Result<()>;

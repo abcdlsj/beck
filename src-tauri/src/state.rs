@@ -15,7 +15,7 @@ use beck_core::debounce::wait_debounced_after_trigger;
 use beck_core::paths::BeckPaths;
 use beck_core::pinyin::{SearchIndexText, ShuangpinScheme};
 use beck_core::platform_api::{
-    AppInfo, HarvestedContext, PlatformApi, PortProcessInfo,
+    AppInfo, HarvestedContext, PlatformApi, PortProcessInfo, RunningProcessInfo,
 };
 use beck_core::runner::{ScriptListItem, StreamEvent, StreamRunner};
 use beck_core::search::SearchEngine;
@@ -35,6 +35,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
 
 const PORT_SCAN_CACHE_TTL: std::time::Duration = std::time::Duration::from_millis(750);
+const PROCESS_SCAN_CACHE_TTL: std::time::Duration = std::time::Duration::from_millis(1500);
 const POST_SYNC_WATCHER_COOLDOWN_MS: u64 = 2000;
 
 struct ConfigWatcherSuppressor {
@@ -330,6 +331,7 @@ pub struct BeckDaemon {
     pub clipboard_blacklist: Arc<RwLock<HashSet<String>>>,
     pub active_ports: RwLock<Vec<PortProcessInfo>>,
     port_scan_cache: Mutex<Option<(std::time::Instant, Vec<PortProcessInfo>)>>,
+    process_scan_cache: Mutex<Option<(std::time::Instant, Vec<RunningProcessInfo>)>>,
     pub active_script_items: RwLock<Vec<ScriptListItem>>,
     pub last_prompt_input: RwLock<HashMap<String, String>>,
     pub event_tap_state: RwLock<Option<Arc<EventTapState>>>,
@@ -418,6 +420,7 @@ impl BeckDaemon {
             clipboard_blacklist: Arc::new(RwLock::new(blacklist)),
             active_ports: RwLock::new(Vec::new()),
             port_scan_cache: Mutex::new(None),
+            process_scan_cache: Mutex::new(None),
             active_script_items: RwLock::new(Vec::new()),
             last_prompt_input: RwLock::new(HashMap::new()),
             event_tap_state: RwLock::new(None),
@@ -1068,6 +1071,7 @@ impl BeckDaemon {
         self.initial_reveal_done
             .store(true, std::sync::atomic::Ordering::Release);
         self.invalidate_port_scan_cache();
+        self.invalidate_process_scan_cache();
         // Remember previously focused app & harvest context BEFORE activating beck
         beck_platform::panel::remember_previous_frontmost_app();
         let ctx = self.platform.harvest_context();
@@ -1679,8 +1683,29 @@ impl BeckDaemon {
         );
     }
 
-    fn invalidate_port_scan_cache(&self) {
+    pub fn invalidate_port_scan_cache(&self) {
         *self.port_scan_cache.lock() = None;
+    }
+
+    pub fn invalidate_process_scan_cache(&self) {
+        *self.process_scan_cache.lock() = None;
+    }
+
+    pub fn get_running_processes_cached(&self) -> Vec<RunningProcessInfo> {
+        {
+            let cache = self.process_scan_cache.lock();
+            if let Some((captured_at, ref procs)) = *cache
+                && captured_at.elapsed() < PROCESS_SCAN_CACHE_TTL
+            {
+                return procs.clone();
+            }
+        }
+        let fresh = self
+            .platform
+            .scan_running_processes()
+            .unwrap_or_default();
+        *self.process_scan_cache.lock() = Some((std::time::Instant::now(), fresh.clone()));
+        fresh
     }
 
     fn get_listening_ports_cached(&self) -> Vec<PortProcessInfo> {
@@ -1808,6 +1833,7 @@ impl BeckDaemon {
             {
                 self.platform.terminate_process(pid, secondary)?;
                 self.invalidate_port_scan_cache();
+        self.invalidate_process_scan_cache();
                 let sig = if secondary { "SIGKILL" } else { "SIGTERM" };
                 let _ = self.db.record_usage_event(UsageEventInput {
                     event_type: "port_kill".into(),
@@ -1871,6 +1897,7 @@ impl BeckDaemon {
             CatalogPayload::OpenOnboarding => ("open_onboarding", "builtin"),
             CatalogPayload::OpenStats => ("open_stats", "builtin"),
             CatalogPayload::OpenUninstall => ("open_uninstall", "builtin"),
+            CatalogPayload::OpenProcessKiller => ("open_kill_process", "builtin"),
             CatalogPayload::OpenConfigFile => ("open_config", "builtin"),
             CatalogPayload::TriggerSync => ("sync", "builtin"),
             CatalogPayload::ReloadConfig => ("reload_config", "builtin"),
@@ -1982,6 +2009,13 @@ impl BeckDaemon {
             CatalogPayload::OpenOnboarding => Ok(ExecuteResponse::EnterOnboarding),
             CatalogPayload::OpenStats => Ok(ExecuteResponse::EnterStats),
             CatalogPayload::OpenUninstall => Ok(ExecuteResponse::EnterUninstall { app_id: None }),
+            CatalogPayload::OpenProcessKiller => {
+                self.invalidate_process_scan_cache();
+                Ok(ExecuteResponse::EnterSplitInspector {
+                    source: "processes".into(),
+                    title: "Kill Process".into(),
+                })
+            }
             CatalogPayload::OpenConfigFile => {
                 let cfg_path = self.paths.config_file();
                 let target_bid = beck_platform::panel::bundle_id_for_target_path(&cfg_path);
@@ -2344,6 +2378,51 @@ impl BeckDaemon {
                     })
                     .collect())
             }
+            "processes" => {
+                let procs = self.get_running_processes_cached();
+                let tokens: Vec<&str> = q.split_whitespace().collect();
+                Ok(procs
+                    .into_iter()
+                    .filter(|p| {
+                        if tokens.is_empty() {
+                            return true;
+                        }
+                        let pid_str = p.pid.to_string();
+                        let name_l = p.name.to_ascii_lowercase();
+                        let path_l = p
+                            .command_path
+                            .as_deref()
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        let cmd_l = p
+                            .command_line
+                            .as_deref()
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        tokens.iter().all(|tok| {
+                            name_l.contains(tok)
+                                || pid_str.contains(tok)
+                                || path_l.contains(tok)
+                                || cmd_l.contains(tok)
+                        })
+                    })
+                    .map(|p| SplitListItem {
+                        id: format!("proc:{}", p.pid),
+                        title: p.name,
+                        subtitle: p
+                            .command_path
+                            .unwrap_or_else(|| format!("PID {}", p.pid)),
+                        kind: "process".into(),
+                        color_hex: None,
+                        pinned: false,
+                        time_label: format!(
+                            "PID {} · {}",
+                            p.pid,
+                            format_bytes(p.rss_bytes as usize)
+                        ),
+                    })
+                    .collect())
+            }
             _ => Ok(Vec::new()),
         }
     }
@@ -2411,6 +2490,34 @@ impl BeckDaemon {
                         source_label: "Script Output".into(),
                         time_label: item.subtitle.clone().unwrap_or_default(),
                         size_label: format!("{} chars", preview_text.chars().count()),
+                    },
+                }))
+            }
+            "processes" => {
+                let Some(pid_s) = item_id.strip_prefix("proc:") else {
+                    return Ok(None);
+                };
+                let Ok(pid) = pid_s.parse::<i32>() else {
+                    return Ok(None);
+                };
+                let procs = self.get_running_processes_cached();
+                let Some(proc_info) = procs.into_iter().find(|p| p.pid == pid) else {
+                    return Ok(None);
+                };
+                let mut md = format!("### {}\n\n", proc_info.name);
+                if let Some(ref path) = proc_info.command_path {
+                    md.push_str(&format!("**Executable**\n\n`{path}`\n\n"));
+                }
+                if let Some(ref cmdline) = proc_info.command_line {
+                    md.push_str(&format!("**Command Line**\n\n```\n{cmdline}\n```\n"));
+                }
+                Ok(Some(SplitPreviewResponse {
+                    id: item_id.to_string(),
+                    body: SplitPreviewBody::Markdown { content: md },
+                    meta: SplitPreviewMeta {
+                        source_label: format!("PID {} (PPID {})", proc_info.pid, proc_info.ppid),
+                        time_label: format_bytes(proc_info.rss_bytes as usize),
+                        size_label: format!("{} threads", proc_info.threads.max(1)),
                     },
                 }))
             }
@@ -2609,6 +2716,53 @@ impl BeckDaemon {
                     id: "copy".into(),
                     title: "Copy Value".into(),
                     shortcut: Some("⌘↵".into()),
+                    danger: false,
+                });
+            }
+            "processes" => {
+                actions.push(SecondaryAction {
+                    id: "kill_term".into(),
+                    title: "Terminate Process (SIGTERM)".into(),
+                    shortcut: Some("↵".into()),
+                    danger: false,
+                });
+                actions.push(SecondaryAction {
+                    id: "kill_force".into(),
+                    title: "Force Kill (SIGKILL)".into(),
+                    shortcut: Some("⌘↵".into()),
+                    danger: true,
+                });
+                actions.push(SecondaryAction {
+                    id: "copy_pid".into(),
+                    title: "Copy PID".into(),
+                    shortcut: None,
+                    danger: false,
+                });
+                if let Some(pid) = item_id
+                    .strip_prefix("proc:")
+                    .and_then(|s| s.parse::<i32>().ok())
+                    && self
+                        .get_running_processes_cached()
+                        .iter()
+                        .any(|p| p.pid == pid && p.command_path.is_some())
+                {
+                    actions.push(SecondaryAction {
+                        id: "copy_proc_path".into(),
+                        title: "Copy Executable Path".into(),
+                        shortcut: None,
+                        danger: false,
+                    });
+                    actions.push(SecondaryAction {
+                        id: "reveal_proc_finder".into(),
+                        title: "Reveal in Finder".into(),
+                        shortcut: None,
+                        danger: false,
+                    });
+                }
+                actions.push(SecondaryAction {
+                    id: "refresh_processes".into(),
+                    title: "Refresh Process List".into(),
+                    shortcut: Some("⌘R".into()),
                     danger: false,
                 });
             }

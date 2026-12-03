@@ -21,6 +21,7 @@ interface SplitInspectorProps {
   selectedIndex: number;
   preview: SplitPreviewResponse | null;
   isClipboard?: boolean;
+  isProcess?: boolean;
   kindFilter?: ClipboardFilterKind;
   onKindFilterChange?: (kind: ClipboardFilterKind) => void;
   onSelect: (idx: number) => void;
@@ -136,6 +137,7 @@ export function SplitInspector(props: SplitInspectorProps) {
             props.previewScrollRef(el);
           }}
           class="split-preview-body scroll-area selectable-preview"
+          classList={{ 'process-preview': !!props.isProcess }}
           onScroll={() => rightScroll.onScroll(rightScrollRef)}
         >
           <Show
@@ -243,15 +245,21 @@ export function SplitInspector(props: SplitInspectorProps) {
           {(prev) => (
             <div class="split-meta-table tabular">
               <div class="split-meta-row">
-                <span class="split-meta-key">{t().split.metaSource}</span>
+                <span class="split-meta-key">
+                  {props.isProcess ? t().split.metaPid : t().split.metaSource}
+                </span>
                 <span class="split-meta-val">{prev().meta.source_label}</span>
               </div>
               <div class="split-meta-row">
-                <span class="split-meta-key">{t().split.metaRecorded}</span>
+                <span class="split-meta-key">
+                  {props.isProcess ? t().split.metaMemory : t().split.metaRecorded}
+                </span>
                 <span class="split-meta-val">{prev().meta.time_label}</span>
               </div>
               <div class="split-meta-row">
-                <span class="split-meta-key">{t().split.metaSize}</span>
+                <span class="split-meta-key">
+                  {props.isProcess ? t().split.metaThreads : t().split.metaSize}
+                </span>
                 <span class="split-meta-val">{prev().meta.size_label}</span>
               </div>
             </div>

@@ -361,4 +361,19 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn kill_process_builtin_is_searchable_bilingually() {
+        let mut engine = SearchEngine::new();
+        engine.set_entries(CatalogEntry::builtin_entries(ShuangpinScheme::Xiaohe));
+
+        assert_eq!(engine.search("kill process", 8)[0].id, "builtin:kill-process");
+        assert_eq!(engine.search("kill", 8)[0].id, "builtin:kill-process");
+        assert!(
+            engine
+                .search("杀进程", 8)
+                .iter()
+                .any(|it| it.id == "builtin:kill-process")
+        );
+    }
 }

@@ -594,7 +594,16 @@ export default function App() {
           : secondary
         : secondary;
     try {
-      await api.executeSplitItem(source, item.id, copyOnly);
+      const msg = await api.executeSplitItem(source, item.id, copyOnly);
+      if (source === 'processes') {
+        showFeedback(msg);
+        await runSplitQuery(source, splitQuery(), true);
+        window.setTimeout(() => {
+          if (mode() === 'split' && splitSource() === 'processes') {
+            void runSplitQuery('processes', splitQuery(), true);
+          }
+        }, 250);
+      }
     } catch (err) {
       showFeedback(String(err), true);
     }
@@ -616,6 +625,16 @@ export default function App() {
       showFeedback(msg);
       if (mode() === 'split') {
         void runSplitQuery(splitSource(), splitQuery(), true);
+        if (
+          splitSource() === 'processes' &&
+          (actionId === 'kill_term' || actionId === 'kill_force')
+        ) {
+          window.setTimeout(() => {
+            if (mode() === 'split' && splitSource() === 'processes') {
+              void runSplitQuery('processes', splitQuery(), true);
+            }
+          }, 250);
+        }
       } else {
         void runRootQuery(rootQuery(), true);
       }
@@ -1292,6 +1311,15 @@ export default function App() {
           return;
         }
       }
+      if (splitSource() === 'processes' && e.metaKey && !e.shiftKey && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        void runDirectSecondaryAction(
+          'processes',
+          curItem?.id ?? 'proc:0',
+          'refresh_processes',
+        );
+        return;
+      }
       if (isDown && count > 0) {
         e.preventDefault();
         setSplitIdx((i) => (i + 1) % count);
@@ -1683,7 +1711,18 @@ export default function App() {
     const c = d.common;
     if (m === 'split') {
       const count = splitItems().length;
-      const isClip = splitSource() === 'clipboard';
+      const src = splitSource();
+      if (src === 'processes') {
+        return {
+          summary: d.split.processesCount(count),
+          primary: count > 0 ? d.split.terminate : c.back,
+          primaryKeycap: count > 0 ? '↵' : '⎋',
+          secondary: count > 0 ? d.split.forceKill : null,
+          secondaryKeycap: '⌘↵',
+          danger: count > 0,
+        };
+      }
+      const isClip = src === 'clipboard';
       const clipCopy = settings().clipboard_enter_action !== 'paste';
       return {
         summary: d.root.itemsCount(count),
@@ -2036,7 +2075,12 @@ export default function App() {
             ? t().split.clipboardTitle
             : splitSource() === 'snippets'
               ? t().split.snippetsTitle
-              : splitTitle()
+              : splitSource() === 'processes'
+                ? t().split.processesTitle
+                : splitTitle()
+        }
+        splitPlaceholder={
+          splitSource() === 'processes' ? t().split.processesPlaceholder : undefined
         }
         canvasBadge={canvasBadge()}
         isStreaming={canvasStreaming()}
@@ -2084,6 +2128,7 @@ export default function App() {
             selectedIndex={splitIdx()}
             preview={splitPreview()}
             isClipboard={splitSource() === 'clipboard'}
+            isProcess={splitSource() === 'processes'}
             kindFilter={clipFilter()}
             onKindFilterChange={applyClipFilter}
             onSelect={setSplitIdx}
