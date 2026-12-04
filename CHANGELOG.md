@@ -26,3 +26,12 @@ only what users will notice (no internal refactors, no commit hashes):
 Keep that template indented by four spaces. The workflow extracts a section by literal `## ` heading
 match and does not strip HTML comments, so an unindented example heading here would be published as
 release notes for a future tag.
+
+## [0.4.8] - 2026-12-04
+
+Beck can now kill a running process straight from the palette, and can start itself at login.
+
+### Added
+- **Kill Process** — type a process name, pick the live match from the list, and confirm to terminate it. The picker refreshes from the running system, so what you see is what gets killed.
+- **Launch at Login** — new toggle in Settings that registers Beck as a login item via `SMAppService`, so the palette is there right after you log in.
+
