@@ -35,3 +35,11 @@ Beck can now kill a running process straight from the palette, and can start its
 - **Kill Process** — type a process name, pick the live match from the list, and confirm to terminate it. The picker refreshes from the running system, so what you see is what gets killed.
 - **Launch at Login** — new toggle in Settings that registers Beck as a login item via `SMAppService`, so the palette is there right after you log in.
 
+## [0.4.9] - 2026-12-04
+
+The palette now opens while you are in a fullscreen app — full-screen Chrome, a full-screen video, or a modal sheet no longer swallow ⌘K.
+
+### Fixed
+- **Palette in fullscreen** — Beck's window is now a true non-activating panel, so it appears over the current Space instead of pulling you out of a fullscreen app, and it no longer steals frontmost focus from the app you were in.
+- Typing works immediately on open, and the standard editing shortcuts (⌘A / ⌘C / ⌘V / ⌘X / ⌘Z) plus input methods keep working while Beck is not the active app.
+
