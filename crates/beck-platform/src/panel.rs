@@ -92,16 +92,126 @@ mod mac {
     use super::*;
     use core::ffi::c_void;
     use objc2::runtime::{AnyClass, AnyObject, Bool, MessageReceiver};
-    use objc2::{msg_send, sel};
+    use objc2::{ClassType, MainThreadOnly, define_class, msg_send, sel};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSColor,
-        NSEvent, NSRunningApplication, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior,
-        NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+        NSEvent, NSEventModifierFlags, NSEventType, NSPanel, NSResponder, NSRunningApplication,
+        NSScreen, NSView, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
+        NSWindowStyleMask, NSWorkspace,
     };
     use objc2_foundation::{
-        MainThreadMarker, NSBundle, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
+        MainThreadMarker, NSBundle, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+        NSURL,
     };
     use std::sync::atomic::{AtomicI32, Ordering};
+
+    /// Window level for Beck's floating command palette (`NSPopUpMenuWindowLevel` = 101),
+    /// above normal windows, floating palettes, and native fullscreen app toolbars/menu bars.
+    pub(super) const PANEL_WINDOW_LEVEL: isize = 101;
+
+    define_class!(
+        #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "BeckFloatingPanel"]
+        pub(super) struct BeckFloatingPanel;
+
+        impl BeckFloatingPanel {
+            #[unsafe(method(canBecomeKeyWindow))]
+            fn can_become_key_window(&self) -> bool {
+                true
+            }
+
+            #[unsafe(method(canBecomeMainWindow))]
+            fn can_become_main_window(&self) -> bool {
+                false
+            }
+
+            #[unsafe(method(performKeyEquivalent:))]
+            fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+                unsafe {
+                    let handled: bool = msg_send![super(self), performKeyEquivalent: event];
+                    if handled {
+                        true
+                    } else {
+                        dispatch_edit_key_equivalent(self, event)
+                    }
+                }
+            }
+        }
+    );
+
+    /// Fallback Edit-menu key-equivalent routing for `WKWebView` inside a `NonactivatingPanel`.
+    /// When the owning app is not active, macOS does not route `NSApp.mainMenu` Edit shortcuts
+    /// automatically; if `super.performKeyEquivalent:` did not consume the shortcut, dispatch
+    /// standard editing selectors (`⌘C/⌘V/⌘X/⌘A/⌘Z/⇧⌘Z`) directly to the responder chain.
+    unsafe fn dispatch_edit_key_equivalent(panel: &BeckFloatingPanel, event: &NSEvent) -> bool {
+        if event.r#type() != NSEventType::KeyDown {
+            return false;
+        }
+        let mods = event.modifierFlags()
+            & (NSEventModifierFlags::Command
+                | NSEventModifierFlags::Shift
+                | NSEventModifierFlags::Option
+                | NSEventModifierFlags::Control);
+        let Some(chars) = event.charactersIgnoringModifiers() else {
+            return false;
+        };
+        let key = chars.to_string().to_ascii_lowercase();
+        let action = if mods == NSEventModifierFlags::Command {
+            match key.as_str() {
+                "c" => Some(sel!(copy:)),
+                "v" => Some(sel!(paste:)),
+                "x" => Some(sel!(cut:)),
+                "a" => Some(sel!(selectAll:)),
+                "z" => Some(sel!(undo:)),
+                _ => None,
+            }
+        } else if mods == (NSEventModifierFlags::Command | NSEventModifierFlags::Shift)
+            && key == "z"
+        {
+            Some(sel!(redo:))
+        } else {
+            None
+        };
+        let Some(action) = action else {
+            return false;
+        };
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let app = NSApplication::sharedApplication(mtm);
+        unsafe { app.sendAction_to_from(action, None, Some(panel)) }
+    }
+
+    /// Safely upgrades a Tauri/Tao `NSWindow` instance in-place to `BeckFloatingPanel` (`NSPanel`
+    /// subclass) via `object_setClass` after verifying instance-size compatibility.
+    /// Returns `true` if the window is now an `NSPanel` subclass.
+    pub(super) unsafe fn upgrade_window_to_nspanel(ns_window_ptr: *mut c_void) -> bool {
+        if ns_window_ptr.is_null() {
+            return false;
+        }
+        let obj = ns_window_ptr as *mut AnyObject;
+        let target_cls = BeckFloatingPanel::class();
+        unsafe {
+            let current_cls = objc2::ffi::object_getClass(obj as *const AnyObject) as *const AnyClass;
+            if current_cls.is_null() {
+                return false;
+            }
+            if current_cls == (target_cls as *const AnyClass) {
+                return true;
+            }
+            let current_size = objc2::ffi::class_getInstanceSize(current_cls as *const _);
+            let target_size = objc2::ffi::class_getInstanceSize(target_cls as *const AnyClass as *const _);
+            if target_size > current_size {
+                tracing::warn!(
+                    current_size,
+                    target_size,
+                    "Skipping NSPanel class upgrade because target instance size exceeds source"
+                );
+                return false;
+            }
+            objc2::ffi::object_setClass(obj as *mut _, target_cls as *const AnyClass as *const _);
+            true
+        }
+    }
 
     #[link(name = "WebKit", kind = "framework")]
     unsafe extern "C" {}
@@ -224,10 +334,18 @@ mod mac {
             | NSWindowCollectionBehavior::IgnoresCycle
     }
 
-    /// Configures a Tauri NSWindow as a floating Accessory panel with:
-    /// - FullScreenAuxiliary + CanJoinAllSpaces (never triggers macOS Space swipe even in fullscreen)
-    /// - Instant keyboard focus acceptance on wake & seamless previous-app restoration on hide
-    /// - Native HudWindow / Popover vibrancy with 12px rounded corners
+    /// Canonical style mask for Beck's borderless, non-activating floating panel.
+    pub(super) fn panel_style_mask(existing: NSWindowStyleMask) -> NSWindowStyleMask {
+        existing | NSWindowStyleMask::FullSizeContentView | NSWindowStyleMask::NonactivatingPanel
+    }
+
+    /// Configures a Tauri NSWindow as a native non-activating `NSPanel` with:
+    /// - `BeckFloatingPanel` (`NSPanel` subclass) + `NSWindowStyleMask::NonactivatingPanel`
+    /// - `FullScreenAuxiliary | CanJoinAllSpaces | Stationary | IgnoresCycle`
+    ///   (floats directly over native macOS fullscreen Spaces like Chrome without Space swipes)
+    /// - `floatingPanel = true`, `worksWhenModal = true`, `becomesKeyOnlyIfNeeded = false`
+    /// - Instant keyboard focus acceptance on wake & seamless key-focus return on hide
+    /// - Clean 12px circular corner mask matching CSS `border-radius: 12px`
     ///
     /// # Safety
     /// `ns_window_ptr` must be a valid `NSWindow*` pointer on the main thread.
@@ -248,15 +366,21 @@ mod mac {
             app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         }
 
+        let is_nspanel = unsafe { upgrade_window_to_nspanel(ns_window_ptr) };
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
 
-        // Keep standard borderless full-size content mask so NSWindow accepts key focus cleanly
-        let mut mask = win.styleMask();
-        mask |= NSWindowStyleMask::FullSizeContentView;
-        win.setStyleMask(mask);
+        if is_nspanel {
+            let panel: &NSPanel = unsafe { &*(ns_window_ptr as *const NSPanel) };
+            panel.setFloatingPanel(true);
+            panel.setWorksWhenModal(true);
+            panel.setBecomesKeyOnlyIfNeeded(false);
+            win.setStyleMask(panel_style_mask(win.styleMask()));
+        } else {
+            win.setStyleMask(win.styleMask() | NSWindowStyleMask::FullSizeContentView);
+        }
 
         // Float above normal & fullscreen windows (NSPopUpMenuWindowLevel = 101)
-        win.setLevel(101);
+        win.setLevel(PANEL_WINDOW_LEVEL);
         win.setHidesOnDeactivate(false);
         win.setOpaque(false);
         win.setHasShadow(true);
@@ -505,8 +629,35 @@ mod mac {
         }
     }
 
-    /// Shows the panel front-most and transfers keyboard focus directly to it (without switching
-    /// Spaces, because beck runs with `ActivationPolicy::Accessory` + `FullScreenAuxiliary`).
+    fn find_first_webview(root: &NSView) -> Option<objc2::rc::Retained<NSView>> {
+        for subview in root.subviews().iter() {
+            let cls_name = subview.class().name().to_string_lossy();
+            if cls_name.contains("WebView") {
+                return Some(subview);
+            }
+            if let Some(found) = find_first_webview(&subview) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// Returns true when the launcher panel is visibly on-screen and currently holds key focus
+    /// (or Beck itself is frontmost). Works for `NonactivatingPanel` where the host app remains
+    /// `frontmostApplication`.
+    ///
+    /// # Safety
+    /// Must be called on the main thread with a valid `NSWindow*`.
+    pub unsafe fn is_panel_visible_and_key(ns_window_ptr: *mut c_void) -> bool {
+        if ns_window_ptr.is_null() {
+            return false;
+        }
+        let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
+        win.isVisible() && (win.isKeyWindow() || is_beck_frontmost())
+    }
+
+    /// Shows the panel front-most over both regular desktops and native macOS fullscreen Spaces
+    /// (e.g. fullscreen Chrome) and gives it key focus WITHOUT activating Beck or switching Spaces.
     ///
     /// # Safety
     /// Must be called on the main thread with a valid `NSWindow*`.
@@ -514,21 +665,40 @@ mod mac {
         if ns_window_ptr.is_null() {
             return;
         }
-        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let is_nspanel = unsafe { upgrade_window_to_nspanel(ns_window_ptr) };
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
         let desired_behavior = panel_collection_behavior();
         if win.collectionBehavior() != desired_behavior {
             win.setCollectionBehavior(desired_behavior);
         }
-        if win.level() != 101 {
-            win.setLevel(101);
+        if is_nspanel {
+            let desired_mask = panel_style_mask(win.styleMask());
+            if win.styleMask() != desired_mask {
+                win.setStyleMask(desired_mask);
+            }
+        }
+        if win.level() != PANEL_WINDOW_LEVEL {
+            win.setLevel(PANEL_WINDOW_LEVEL);
         }
         win.orderFrontRegardless();
-
-        let app = NSApplication::sharedApplication(mtm);
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
         win.makeKeyAndOrderFront(None);
+
+        // Explicitly bind the embedded WKWebView as firstResponder so immediate typing and IME
+        // work reliably inside a NonactivatingPanel even when Beck is not the active application.
+        if let Some(content_view) = win.contentView()
+            && let Some(web_view) = find_first_webview(&content_view)
+        {
+            win.makeFirstResponder(Some(&web_view));
+        }
+
+        // Only fall back to legacy app activation if NSPanel upgrade was unavailable.
+        if !is_nspanel {
+            let mtm = unsafe { MainThreadMarker::new_unchecked() };
+            let app = NSApplication::sharedApplication(mtm);
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+            win.makeKeyAndOrderFront(None);
+        }
     }
 
     /// Hides the panel without destroying the WebView, applying the explicit focus policy.
@@ -542,7 +712,16 @@ mod mac {
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
         win.orderOut(None);
         match policy {
-            HideFocusPolicy::RestorePreviousApp => restore_previous_frontmost_app(),
+            HideFocusPolicy::RestorePreviousApp => {
+                // NonactivatingPanel keeps the previous app frontmost (including fullscreen Chrome),
+                // so orderOut(None) already returns key focus cleanly without triggering a Space
+                // re-evaluation. Only re-activate if Beck itself had become frontmost.
+                if is_beck_frontmost() {
+                    restore_previous_frontmost_app();
+                } else {
+                    clear_previous_frontmost_app();
+                }
+            }
             HideFocusPolicy::YieldFocus => clear_previous_frontmost_app(),
         }
     }
@@ -602,6 +781,22 @@ pub fn is_beck_frontmost() -> bool {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        true
+    }
+}
+
+/// Returns true when the launcher panel is visible on-screen and currently holds key focus.
+///
+/// # Safety
+/// `ns_window_ptr` must be a valid `NSWindow*` on the macOS main thread.
+pub unsafe fn is_panel_visible_and_key(ns_window_ptr: *mut core::ffi::c_void) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe { mac::is_panel_visible_and_key(ns_window_ptr) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = ns_window_ptr;
         true
     }
 }
@@ -718,10 +913,14 @@ pub unsafe fn hide_panel_without_restoring(ns_window_ptr: *mut core::ffi::c_void
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use super::mac::{disable_60fps_cap_on_preferences, panel_collection_behavior};
+    use super::mac::{
+        BeckFloatingPanel, PANEL_WINDOW_LEVEL, disable_60fps_cap_on_preferences,
+        panel_collection_behavior, panel_style_mask,
+    };
+    use objc2::ClassType;
     use objc2::runtime::{AnyClass, AnyObject};
     use objc2::{msg_send, sel};
-    use objc2_app_kit::NSWindowCollectionBehavior;
+    use objc2_app_kit::{NSPanel, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask};
     use objc2_foundation::MainThreadMarker;
 
     #[test]
@@ -731,6 +930,36 @@ mod tests {
         assert!(behavior.contains(NSWindowCollectionBehavior::FullScreenAuxiliary));
         assert!(behavior.contains(NSWindowCollectionBehavior::Stationary));
         assert!(behavior.contains(NSWindowCollectionBehavior::IgnoresCycle));
+    }
+
+    #[test]
+    fn panel_style_mask_enables_nonactivating_panel_and_full_size_content() {
+        let mask = panel_style_mask(NSWindowStyleMask::Borderless);
+        assert!(mask.contains(NSWindowStyleMask::NonactivatingPanel));
+        assert!(mask.contains(NSWindowStyleMask::FullSizeContentView));
+        assert!(!mask.contains(NSWindowStyleMask::Titled));
+        assert_eq!(PANEL_WINDOW_LEVEL, 101);
+    }
+
+    #[test]
+    fn beck_floating_panel_class_is_nspanel_subclass_with_compatible_instance_size() {
+        let panel_cls = BeckFloatingPanel::class();
+        let nspanel_cls = NSPanel::class();
+        let nswindow_cls = NSWindow::class();
+        assert_eq!(panel_cls.superclass(), Some(nspanel_cls));
+        assert!(
+            panel_cls.instance_size() <= nswindow_cls.instance_size(),
+            "BeckFloatingPanel instance size ({}) must not exceed NSWindow ({}) for safe object_setClass",
+            panel_cls.instance_size(),
+            nswindow_cls.instance_size()
+        );
+        let responds_key: bool =
+            unsafe { msg_send![panel_cls, instancesRespondToSelector: sel!(canBecomeKeyWindow)] };
+        let responds_main: bool =
+            unsafe { msg_send![panel_cls, instancesRespondToSelector: sel!(canBecomeMainWindow)] };
+        let responds_equiv: bool =
+            unsafe { msg_send![panel_cls, instancesRespondToSelector: sel!(performKeyEquivalent:)] };
+        assert!(responds_key && responds_main && responds_equiv);
     }
 
     #[test]

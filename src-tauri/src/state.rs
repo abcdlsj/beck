@@ -1055,11 +1055,30 @@ impl BeckDaemon {
             .map(|s| s.panel_visible.load(std::sync::atomic::Ordering::SeqCst))
             .unwrap_or(false);
 
-        if is_visible && beck_platform::panel::is_beck_frontmost() {
-            self.hide_panel(app_handle);
-        } else {
+        if !is_visible {
             self.show_panel(app_handle);
+            return;
         }
+
+        // NonactivatingPanel keeps the host application (e.g. fullscreen Chrome) frontmost, so
+        // check AppKit's real panel visibility + key status on the main thread instead of
+        // `is_beck_frontmost()`.
+        let daemon = Arc::clone(self);
+        let handle_ui = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            let active_on_screen = handle_ui
+                .get_webview_window("main")
+                .and_then(|win| win.ns_window().ok())
+                .map(|ns_win| unsafe { beck_platform::panel::is_panel_visible_and_key(ns_win) })
+                .unwrap_or_else(beck_platform::panel::is_beck_frontmost);
+            if active_on_screen {
+                daemon.hide_panel(&handle_ui);
+            } else {
+                let daemon_show = Arc::clone(&daemon);
+                let handle_show = handle_ui.clone();
+                std::thread::spawn(move || daemon_show.show_panel(&handle_show));
+            }
+        });
     }
 
     pub fn reveal_initial_panel(self: &Arc<Self>, app_handle: &AppHandle) -> bool {
