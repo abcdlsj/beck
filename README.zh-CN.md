@@ -44,6 +44,10 @@
 </p>
 
 <p align="center">
+  <code>brew install --cask abcdlsj/tap/beck</code>
+</p>
+
+<p align="center">
   <img src="assets/screenshots/zh/root-launcher.png" width="840" alt="Beck 主检索面板">
 </p>
 
