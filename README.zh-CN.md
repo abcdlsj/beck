@@ -48,7 +48,11 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/zh/root-launcher.png" width="840" alt="Beck 主检索面板">
+  <img src="assets/social/social-preview-2400x1260.png" width="840" alt="Beck — 面向 macOS 的本地优先键盘命令中枢">
+</p>
+
+<p align="center">
+  <img src="assets/social/demo.webp" width="840" alt="Beck 15 秒功能演示：主检索、内联开发计算器、剪贴板检视、Markdown AI 管道">
 </p>
 
 ---

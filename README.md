@@ -48,7 +48,11 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/en/root-launcher.png" width="840" alt="Beck Root Launcher">
+  <img src="assets/social/social-preview-2400x1260.png" width="840" alt="Beck — Local-first command launcher for macOS">
+</p>
+
+<p align="center">
+  <img src="assets/social/demo.webp" width="840" alt="Beck 15-second demo: launcher, inline dev calculator, clipboard inspector, Markdown AI pipes">
 </p>
 
 ---
