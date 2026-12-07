@@ -27,6 +27,12 @@ Keep that template indented by four spaces. The workflow extracts a section by l
 match and does not strip HTML comments, so an unindented example heading here would be published as
 release notes for a future tag.
 
+## [0.4.10] - 2026-12-07
+
+Beck 0.4.10 refreshes the app icon to the unified family design; nothing else changes.
+
+### Changed
+- App icon updated to the unified family design.
 ## [0.4.8] - 2026-12-04
 
 Beck can now kill a running process straight from the palette, and can start itself at login.
