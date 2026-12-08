@@ -1,10 +1,41 @@
 /* beck Visual Design System — Quiet Precision (DESIGN.md Chapter 5) */
 
+/* Space Grotesk — bundled offline (SIL OFL 1.1, see ./fonts/OFL-SpaceGrotesk.txt).
+ * `size-adjust: 108%` aligns Space Grotesk's x-height with PingFang SC. */
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  size-adjust: 108%;
+  src: url("./fonts/SpaceGrotesk-Variable.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+    U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Space Grotesk";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  size-adjust: 108%;
+  src: url("./fonts/SpaceGrotesk-VariableExt.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4,
+    U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 :root {
-  --font-ui: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+  --font-ui: "Space Grotesk", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
   --font-keycap: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
   --font-text: "JetBrains Mono", "JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "JetBrainsMonoNL Nerd Font", ui-monospace, Menlo, "PingFang SC", monospace;
   --font-mono: "JetBrains Mono", "JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "JetBrainsMonoNL Nerd Font", ui-monospace, Menlo, monospace;
+
+  /* Motion */
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 150ms;
+  --dur-ui: 180ms;
 
   /* Unified Layout Size Tokens — Default (760×504) */
   --header-h: 56px;
@@ -35,8 +66,8 @@
 
   /* Dark HUD (Opaque interior layer so WKWebView uses native opaque text rasterization) */
   --bg-glass: #17171B;
-  --border-outer: rgba(255, 255, 255, 0.18);
-  --rim-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.14);
+  --border-outer: rgba(255, 255, 255, 0.11);
+  --rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.07);
   --divider: rgba(255, 255, 255, 0.10);
   --row-hover: rgba(255, 255, 255, 0.055);
   --row-selected: rgba(255, 255, 255, 0.14);
@@ -47,7 +78,7 @@
   --text-tertiary: #A2A2B0;
   --surface-slot: rgba(255, 255, 255, 0.075);
   --surface-popover: #1E1E24;
-  --border-keycap: rgba(255, 255, 255, 0.18);
+  --border-keycap: rgba(255, 255, 255, 0.12);
   --danger: #FF7878;
   --warn: #F7B43E;
 
@@ -121,8 +152,8 @@
   --fw-list-title: 400;
   --ls-list-title: -0.005em;
   --bg-glass: #FBFBFD;
-  --border-outer: rgba(0, 0, 0, 0.15);
-  --rim-highlight: inset 0 0.5px 0 rgba(255, 255, 255, 0.90);
+  --border-outer: rgba(0, 0, 0, 0.10);
+  --rim-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.90);
   --divider: rgba(0, 0, 0, 0.09);
   --row-hover: rgba(0, 0, 0, 0.04);
   --row-selected: rgba(0, 0, 0, 0.08);
@@ -133,7 +164,7 @@
   --text-tertiary: #565662;
   --surface-slot: #F1F1F5;
   --surface-popover: #FFFFFF;
-  --border-keycap: rgba(0, 0, 0, 0.16);
+  --border-keycap: rgba(0, 0, 0, 0.11);
   --danger: #C92A2C;
   --warn: #A86406;
 
