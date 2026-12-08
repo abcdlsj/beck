@@ -9,7 +9,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="Beck"
 TARGET="/Applications/${APP_NAME}.app"
 KEYCHAIN="${HOME}/Library/Keychains/login.keychain-db"
-BUILT_APP="src-tauri/target/release/bundle/macos/Beck.app"
+BUILT_APP="target/release/bundle/macos/Beck.app"
 
 [[ "$(uname -s)" == "Darwin" ]] || { echo "install-macos.sh only runs on macOS" >&2; exit 1; }
 
