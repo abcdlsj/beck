@@ -642,9 +642,21 @@ mod mac {
         None
     }
 
-    /// Returns true when the launcher panel is visibly on-screen and currently holds key focus
-    /// (or Beck itself is frontmost). Works for `NonactivatingPanel` where the host app remains
-    /// `frontmostApplication`.
+    /// Pure predicate for whether the launcher panel is genuinely visible and focused on the
+    /// currently active macOS Space (guards against SkyLight pinning a hidden panel to another
+    /// Space such as a native fullscreen Space).
+    pub(super) fn panel_active_on_current_space(
+        is_visible: bool,
+        is_on_active_space: bool,
+        is_key_window: bool,
+        beck_frontmost: bool,
+    ) -> bool {
+        is_visible && is_on_active_space && (is_key_window || beck_frontmost)
+    }
+
+    /// Returns true when the launcher panel is visibly on-screen on the active Space and
+    /// currently holds key focus (or Beck itself is frontmost). Works for `NonactivatingPanel`
+    /// where the host app remains `frontmostApplication`.
     ///
     /// # Safety
     /// Must be called on the main thread with a valid `NSWindow*`.
@@ -653,7 +665,12 @@ mod mac {
             return false;
         }
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
-        win.isVisible() && (win.isKeyWindow() || is_beck_frontmost())
+        panel_active_on_current_space(
+            win.isVisible(),
+            win.isOnActiveSpace(),
+            win.isKeyWindow(),
+            is_beck_frontmost(),
+        )
     }
 
     /// Shows the panel front-most over both regular desktops and native macOS fullscreen Spaces
@@ -668,7 +685,18 @@ mod mac {
         let is_nspanel = unsafe { upgrade_window_to_nspanel(ns_window_ptr) };
         let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
         let desired_behavior = panel_collection_behavior();
-        if win.collectionBehavior() != desired_behavior {
+        // On macOS 26.x SkyLight, a reused hidden panel that was previously shown over a native
+        // fullscreen Space can stay pinned to that Space even with `CanJoinAllSpaces` set.
+        // When the window is not on the active Space, force-detach via `orderOut` and clear +
+        // re-apply `collectionBehavior` so SkyLight rebinds Space membership before ordering front.
+        if !win.isOnActiveSpace() {
+            tracing::debug!(
+                "Beck panel not on active Space before show; forcing orderOut + collectionBehavior rebind"
+            );
+            win.orderOut(None);
+            win.setCollectionBehavior(NSWindowCollectionBehavior::Default);
+            win.setCollectionBehavior(desired_behavior);
+        } else if win.collectionBehavior() != desired_behavior {
             win.setCollectionBehavior(desired_behavior);
         }
         if is_nspanel {
@@ -915,7 +943,7 @@ pub unsafe fn hide_panel_without_restoring(ns_window_ptr: *mut core::ffi::c_void
 mod tests {
     use super::mac::{
         BeckFloatingPanel, PANEL_WINDOW_LEVEL, disable_60fps_cap_on_preferences,
-        panel_collection_behavior, panel_style_mask,
+        panel_active_on_current_space, panel_collection_behavior, panel_style_mask,
     };
     use objc2::ClassType;
     use objc2::runtime::{AnyClass, AnyObject};
@@ -930,6 +958,17 @@ mod tests {
         assert!(behavior.contains(NSWindowCollectionBehavior::FullScreenAuxiliary));
         assert!(behavior.contains(NSWindowCollectionBehavior::Stationary));
         assert!(behavior.contains(NSWindowCollectionBehavior::IgnoresCycle));
+    }
+
+    #[test]
+    fn panel_active_on_current_space_requires_active_space_membership() {
+        assert!(panel_active_on_current_space(true, true, true, false));
+        assert!(panel_active_on_current_space(true, true, false, true));
+        // Visible + key on another Space (e.g. pinned to fullscreen Space) must NOT count as active.
+        assert!(!panel_active_on_current_space(true, false, true, false));
+        assert!(!panel_active_on_current_space(true, false, false, true));
+        assert!(!panel_active_on_current_space(false, true, true, true));
+        assert!(!panel_active_on_current_space(true, true, false, false));
     }
 
     #[test]
