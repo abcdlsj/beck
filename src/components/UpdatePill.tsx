@@ -1,6 +1,7 @@
-import { Show } from 'solid-js';
+import { Show, Switch, Match } from 'solid-js';
 import type { UpdateStatus } from '../types/ipc';
 import { t } from '../lib/i18n';
+import { AlertCircleIcon, ArrowDownIcon, ArrowUpIcon, RefreshIcon } from './Icons';
 
 interface UpdatePillProps {
   status: UpdateStatus;
@@ -44,34 +45,40 @@ export function UpdatePill(props: UpdatePillProps) {
       case 'downloading': {
         const pct = Math.max(0, Math.min(99, s.progress || 0));
         return {
-          label: `↓ ${pct}%`,
+          icon: 'down' as const,
+          text: `${pct}%`,
           title: dict.downloading(versionLabel, pct),
         };
       }
       case 'verifying':
         return {
-          label: '↓ 99%',
+          icon: 'down' as const,
+          text: '99%',
           title: dict.verifying(versionLabel),
         };
       case 'ready_to_restart':
         return {
-          label: `↻ ${versionLabel}`,
+          icon: 'refresh' as const,
+          text: versionLabel,
           title: dict.ready(versionLabel),
         };
       case 'flushing':
       case 'installing':
         return {
-          label: '↻ …',
+          icon: 'spin' as const,
+          text: '…',
           title: dict.installing(versionLabel),
         };
       case 'error':
         return {
-          label: `↑ ${versionLabel} !`,
+          icon: 'error' as const,
+          text: versionLabel,
           title: dict.error(s.error),
         };
       default:
         return {
-          label: `↑ ${versionLabel}`,
+          icon: 'up' as const,
+          text: versionLabel,
           title: s.can_apply
             ? dict.availableApply(versionLabel)
             : dict.availableWeb(versionLabel),
@@ -98,7 +105,24 @@ export function UpdatePill(props: UpdatePillProps) {
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => props.onActivate()}
       >
-        {presentation().label}
+        <Switch>
+          <Match when={presentation().icon === 'down'}>
+            <ArrowDownIcon />
+          </Match>
+          <Match when={presentation().icon === 'refresh'}>
+            <RefreshIcon />
+          </Match>
+          <Match when={presentation().icon === 'spin'}>
+            <RefreshIcon class="update-pill-spin" />
+          </Match>
+          <Match when={presentation().icon === 'error'}>
+            <AlertCircleIcon />
+          </Match>
+          <Match when={presentation().icon === 'up'}>
+            <ArrowUpIcon />
+          </Match>
+        </Switch>
+        <span>{presentation().text}</span>
       </button>
     </Show>
   );

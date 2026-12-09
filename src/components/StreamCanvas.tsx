@@ -2,6 +2,7 @@ import { Show, createEffect, createSignal, onCleanup } from 'solid-js';
 import { renderMarkdownHtml } from '../lib/markdown';
 import { createScrollIndicator } from '../lib/ui';
 import { t } from '../lib/i18n';
+import { ArrowDownIcon } from './Icons';
 
 interface StreamCanvasProps {
   content: string;
@@ -108,7 +109,8 @@ export function StreamCanvas(props: StreamCanvasProps) {
           tabIndex={-1}
           onClick={jumpToBottom}
         >
-          {t().stream.latest}
+          <ArrowDownIcon />
+          <span>{t().stream.latest}</span>
         </button>
       </Show>
     </div>

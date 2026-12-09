@@ -159,7 +159,7 @@ const EN = {
     retryBtn: 'Retry ⌘R',
     settingsBtn: 'Settings ⌘,',
     waiting: 'Waiting for response…',
-    latest: '↓ Latest',
+    latest: 'Latest',
     charsSummary: (provider: string, chars: number, secs: string) =>
       `${provider} · ${chars} chars · ${secs}s`,
   },
@@ -604,7 +604,7 @@ const ZH: typeof EN = {
     retryBtn: '重试 ⌘R',
     settingsBtn: '设置 ⌘,',
     waiting: '正在等待响应…',
-    latest: '↓ 跳到底部',
+    latest: '跳到底部',
     charsSummary: (provider: string, chars: number, secs: string) =>
       `${provider} · ${chars} 字 · ${secs}s`,
   },

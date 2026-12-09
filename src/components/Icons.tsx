@@ -274,3 +274,82 @@ export function CopyIcon() {
     </svg>
   );
 }
+
+export function ArrowDownIcon(props: { class?: string }) {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      class={props.class}
+    >
+      <path d="M6 2.25v7.5M3 6.75 6 9.75l3-3" />
+    </svg>
+  );
+}
+
+export function ArrowUpIcon(props: { class?: string }) {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      class={props.class}
+    >
+      <path d="M6 9.75v-7.5M3 5.25 6 2.25l3 3" />
+    </svg>
+  );
+}
+
+export function RefreshIcon(props: { class?: string }) {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      class={props.class}
+    >
+      <path d="M9.75 6A3.75 3.75 0 1 1 8.65 3.35" />
+      <path d="M9.75 1.75V4h-2.25" />
+    </svg>
+  );
+}
+
+export function AlertCircleIcon(props: { class?: string }) {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 12 12"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.35"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      class={props.class}
+    >
+      <circle cx="6" cy="6" r="4.5" />
+      <path d="M6 3.75v2.5" />
+      <circle cx="6" cy="8.25" r="0.5" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
