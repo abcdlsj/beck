@@ -49,3 +49,15 @@ The palette now opens while you are in a fullscreen app — full-screen Chrome, 
 - **Palette in fullscreen** — Beck's window is now a true non-activating panel, so it appears over the current Space instead of pulling you out of a fullscreen app, and it no longer steals frontmost focus from the app you were in.
 - Typing works immediately on open, and the standard editing shortcuts (⌘A / ⌘C / ⌘V / ⌘X / ⌘Z) plus input methods keep working while Beck is not the active app.
 
+## [0.4.11] - 2026-12-09
+
+Beck 0.4.11 refines the palette's visual polish with tighter typography, translucent borders, rim highlights, and crisp SVG icons, and fixes opening the palette reliably across desktop Spaces.
+
+### Changed
+- **Visual polish** — refined typography, translucent borders, top rim highlights, concentric radii, and smoother press motion across the palette and settings.
+- **Crisp SVG icons** — replaced remaining Unicode glyphs in the update pill and streaming jump button with vector SVG icons.
+
+### Fixed
+- **Active Space rebinding** — Beck now rebinds its panel Space membership when summoned on a different desktop Space, so ⌘K consistently opens on the Space you are looking at.
+- **macOS install script** — updated `install-macos.sh` to locate the app bundle under the workspace `target/release` path.
+
