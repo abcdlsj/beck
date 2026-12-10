@@ -1123,6 +1123,11 @@ pub fn run() {
             let dark_default = daemon_setup.workspace.read().config.general.theme != "light";
             let initial_preset = daemon_setup.active_panel_preset();
             daemon_setup.record_panel_height(initial_preset.max_height);
+            let daemon_resign = Arc::clone(&daemon_setup);
+            let app_resign = app.handle().clone();
+            beck_platform::panel::set_panel_resign_key_handler(move || {
+                daemon_resign.hide_panel_on_blur(&app_resign);
+            });
             if let Some(win) = app.get_webview_window("main")
                 && let Ok(ns_win) = win.ns_window()
             {

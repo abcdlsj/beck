@@ -91,19 +91,57 @@ impl PanelSizePreset {
 mod mac {
     use super::*;
     use core::ffi::c_void;
+    use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool, MessageReceiver};
-    use objc2::{ClassType, MainThreadOnly, define_class, msg_send, sel};
+    use objc2::{MainThreadOnly, define_class, msg_send, sel};
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSColor,
-        NSEvent, NSEventModifierFlags, NSEventType, NSPanel, NSResponder, NSRunningApplication,
-        NSScreen, NSView, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
-        NSWindowStyleMask, NSWorkspace,
+        NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
+        NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSEvent, NSEventModifierFlags,
+        NSEventType, NSPanel, NSResponder, NSRunningApplication, NSScreen, NSView, NSWindow,
+        NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
     };
     use objc2_foundation::{
         MainThreadMarker, NSBundle, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
         NSURL,
     };
+    use parking_lot::{Mutex, RwLock};
+    use std::collections::HashMap;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicI32, Ordering};
+
+    type ResignKeyHandler = Arc<dyn Fn() + Send + Sync>;
+
+    /// Maps a Tauri/Tao shell `NSWindow*` pointer to its genuine, birth-initialized
+    /// `BeckFloatingPanel` (`NSPanel*`) container so every platform helper operates on the real
+    /// non-activating panel without ever mutating `styleMask` after initialization.
+    static HOSTED_PANELS: std::sync::LazyLock<Mutex<HashMap<usize, usize>>> =
+        std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    static RESIGN_KEY_HANDLER: std::sync::LazyLock<RwLock<Option<ResignKeyHandler>>> =
+        std::sync::LazyLock::new(|| RwLock::new(None));
+
+    pub fn set_panel_resign_key_handler(handler: impl Fn() + Send + Sync + 'static) {
+        *RESIGN_KEY_HANDLER.write() = Some(Arc::new(handler));
+    }
+
+    fn notify_panel_resign_key() {
+        let handler = RESIGN_KEY_HANDLER.read().clone();
+        if let Some(cb) = handler {
+            cb();
+        }
+    }
+
+    unsafe fn resolve_panel_window<'a>(ns_window_ptr: *mut c_void) -> Option<&'a NSWindow> {
+        if ns_window_ptr.is_null() {
+            return None;
+        }
+        let resolved = HOSTED_PANELS
+            .lock()
+            .get(&(ns_window_ptr as usize))
+            .copied()
+            .unwrap_or(ns_window_ptr as usize);
+        Some(unsafe { &*(resolved as *const NSWindow) })
+    }
 
     /// Window level for Beck's floating command palette (`NSPopUpMenuWindowLevel` = 101),
     /// above normal windows, floating palettes, and native fullscreen app toolbars/menu bars.
@@ -136,6 +174,14 @@ mod mac {
                         dispatch_edit_key_equivalent(self, event)
                     }
                 }
+            }
+
+            #[unsafe(method(resignKeyWindow))]
+            fn resign_key_window(&self) {
+                unsafe {
+                    let _: () = msg_send![super(self), resignKeyWindow];
+                }
+                notify_panel_resign_key();
             }
         }
     );
@@ -179,38 +225,6 @@ mod mac {
         let mtm = unsafe { MainThreadMarker::new_unchecked() };
         let app = NSApplication::sharedApplication(mtm);
         unsafe { app.sendAction_to_from(action, None, Some(panel)) }
-    }
-
-    /// Safely upgrades a Tauri/Tao `NSWindow` instance in-place to `BeckFloatingPanel` (`NSPanel`
-    /// subclass) via `object_setClass` after verifying instance-size compatibility.
-    /// Returns `true` if the window is now an `NSPanel` subclass.
-    pub(super) unsafe fn upgrade_window_to_nspanel(ns_window_ptr: *mut c_void) -> bool {
-        if ns_window_ptr.is_null() {
-            return false;
-        }
-        let obj = ns_window_ptr as *mut AnyObject;
-        let target_cls = BeckFloatingPanel::class();
-        unsafe {
-            let current_cls = objc2::ffi::object_getClass(obj as *const AnyObject) as *const AnyClass;
-            if current_cls.is_null() {
-                return false;
-            }
-            if current_cls == (target_cls as *const AnyClass) {
-                return true;
-            }
-            let current_size = objc2::ffi::class_getInstanceSize(current_cls as *const _);
-            let target_size = objc2::ffi::class_getInstanceSize(target_cls as *const AnyClass as *const _);
-            if target_size > current_size {
-                tracing::warn!(
-                    current_size,
-                    target_size,
-                    "Skipping NSPanel class upgrade because target instance size exceeds source"
-                );
-                return false;
-            }
-            objc2::ffi::object_setClass(obj as *mut _, target_cls as *const AnyClass as *const _);
-            true
-        }
     }
 
     #[link(name = "WebKit", kind = "framework")]
@@ -334,15 +348,18 @@ mod mac {
             | NSWindowCollectionBehavior::IgnoresCycle
     }
 
-    /// Canonical style mask for Beck's borderless, non-activating floating panel.
-    pub(super) fn panel_style_mask(existing: NSWindowStyleMask) -> NSWindowStyleMask {
-        existing | NSWindowStyleMask::FullSizeContentView | NSWindowStyleMask::NonactivatingPanel
+    /// Canonical birth-time style mask for Beck's borderless, non-activating floating `NSPanel`.
+    /// Must ONLY be passed to `initWithContentRect:styleMask:backing:defer:`; mutating `styleMask`
+    /// after initialization detaches the window from macOS fullscreen Spaces (`spaces=[]`) in a
+    /// way SkyLight cannot recover.
+    pub(super) fn panel_init_style_mask() -> NSWindowStyleMask {
+        NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel
     }
 
-    /// Configures a Tauri NSWindow as a native non-activating `NSPanel` with:
-    /// - `BeckFloatingPanel` (`NSPanel` subclass) + `NSWindowStyleMask::NonactivatingPanel`
+    /// Hosts Tauri's `WryWebView` content view inside a genuine, birth-initialized
+    /// `BeckFloatingPanel` (`NSPanel` subclass) created with `[.borderless, .nonactivatingPanel]`:
+    /// - Never mutates `styleMask` after init (preserves native fullscreen Space eligibility)
     /// - `FullScreenAuxiliary | CanJoinAllSpaces | Stationary | IgnoresCycle`
-    ///   (floats directly over native macOS fullscreen Spaces like Chrome without Space swipes)
     /// - `floatingPanel = true`, `worksWhenModal = true`, `becomesKeyOnlyIfNeeded = false`
     /// - Instant keyboard focus acceptance on wake & seamless key-focus return on hide
     /// - Clean 12px circular corner mask matching CSS `border-radius: 12px`
@@ -366,27 +383,61 @@ mod mac {
             app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
         }
 
-        let is_nspanel = unsafe { upgrade_window_to_nspanel(ns_window_ptr) };
-        let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
+        let tao_key = ns_window_ptr as usize;
+        let already_hosted = HOSTED_PANELS.lock().contains_key(&tao_key);
+        if !already_hosted {
+            let tao_win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
+            let initial_frame = tao_win.frame();
+            let panel: Retained<BeckFloatingPanel> = unsafe {
+                let alloc = mtm.alloc::<BeckFloatingPanel>();
+                msg_send![
+                    alloc,
+                    initWithContentRect: initial_frame,
+                    styleMask: panel_init_style_mask(),
+                    backing: NSBackingStoreType::Buffered,
+                    defer: false
+                ]
+            };
 
-        if is_nspanel {
-            let panel: &NSPanel = unsafe { &*(ns_window_ptr as *const NSPanel) };
             panel.setFloatingPanel(true);
             panel.setWorksWhenModal(true);
             panel.setBecomesKeyOnlyIfNeeded(false);
-            win.setStyleMask(panel_style_mask(win.styleMask()));
-        } else {
-            win.setStyleMask(win.styleMask() | NSWindowStyleMask::FullSizeContentView);
+            unsafe {
+                panel.setReleasedWhenClosed(false);
+            }
+            // Float above normal & fullscreen windows (NSPopUpMenuWindowLevel = 101)
+            panel.setLevel(PANEL_WINDOW_LEVEL);
+            panel.setHidesOnDeactivate(false);
+            panel.setOpaque(false);
+            panel.setHasShadow(true);
+            panel.setBackgroundColor(Some(&NSColor::clearColor()));
+            panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
+            panel.setCollectionBehavior(panel_collection_behavior());
+
+            // Reparent Tauri's contentView (containing WryWebView) into the genuine NSPanel
+            // and keep the empty TaoWindow permanently hidden out of all Spaces.
+            if let Some(content_view) = tao_win.contentView() {
+                let placeholder = NSView::initWithFrame(mtm.alloc::<NSView>(), NSRect::ZERO);
+                tao_win.setContentView(Some(&placeholder));
+                tao_win.orderOut(None);
+                tao_win.setCollectionBehavior(NSWindowCollectionBehavior::Default);
+
+                content_view.setAutoresizingMask(
+                    NSAutoresizingMaskOptions::ViewWidthSizable
+                        | NSAutoresizingMaskOptions::ViewHeightSizable,
+                );
+                panel.setContentView(Some(&content_view));
+            } else {
+                tao_win.orderOut(None);
+            }
+
+            let panel_raw = Retained::into_raw(panel) as usize;
+            HOSTED_PANELS.lock().insert(tao_key, panel_raw);
         }
 
-        // Float above normal & fullscreen windows (NSPopUpMenuWindowLevel = 101)
-        win.setLevel(PANEL_WINDOW_LEVEL);
-        win.setHidesOnDeactivate(false);
-        win.setOpaque(false);
-        win.setHasShadow(true);
-        win.setBackgroundColor(Some(&NSColor::clearColor()));
-        win.setAnimationBehavior(NSWindowAnimationBehavior::None);
-        win.setCollectionBehavior(panel_collection_behavior());
+        let Some(win) = (unsafe { resolve_panel_window(ns_window_ptr) }) else {
+            return Ok(());
+        };
 
         // Clip content view layer to a clean 12px circular corner mask matching CSS `border-radius: 12px`
         // (without an NSVisualEffectView backdrop that leaks corner artifacts over bright windows on macOS).
@@ -541,10 +592,9 @@ mod mac {
     /// # Safety
     /// Must be called on the main thread with a valid `NSWindow*`.
     pub unsafe fn set_panel_vibrancy_mode(ns_window_ptr: *mut c_void, dark_mode: bool) {
-        if ns_window_ptr.is_null() {
+        let Some(win) = (unsafe { resolve_panel_window(ns_window_ptr) }) else {
             return;
-        }
-        let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
+        };
         let Some(appearance_cls) = AnyClass::get(c"NSAppearance") else {
             return;
         };
@@ -573,11 +623,10 @@ mod mac {
         preset: PanelSizePreset,
         height: f64,
     ) {
-        if ns_window_ptr.is_null() {
+        let Some(win) = (unsafe { resolve_panel_window(ns_window_ptr) }) else {
             return;
-        }
+        };
         let mtm = unsafe { MainThreadMarker::new_unchecked() };
-        let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
         let clamped_h = height.clamp(preset.min_height, preset.max_height).round();
         let width = preset.width.round();
 
@@ -661,10 +710,9 @@ mod mac {
     /// # Safety
     /// Must be called on the main thread with a valid `NSWindow*`.
     pub unsafe fn is_panel_visible_and_key(ns_window_ptr: *mut c_void) -> bool {
-        if ns_window_ptr.is_null() {
+        let Some(win) = (unsafe { resolve_panel_window(ns_window_ptr) }) else {
             return false;
-        }
-        let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
+        };
         panel_active_on_current_space(
             win.isVisible(),
             win.isOnActiveSpace(),
@@ -675,20 +723,17 @@ mod mac {
 
     /// Shows the panel front-most over both regular desktops and native macOS fullscreen Spaces
     /// (e.g. fullscreen Chrome) and gives it key focus WITHOUT activating Beck or switching Spaces.
+    /// Never mutates `styleMask` so SkyLight fullscreen Space membership remains intact.
     ///
     /// # Safety
     /// Must be called on the main thread with a valid `NSWindow*`.
     pub unsafe fn show_panel_non_activating(ns_window_ptr: *mut c_void) {
-        if ns_window_ptr.is_null() {
+        let Some(win) = (unsafe { resolve_panel_window(ns_window_ptr) }) else {
             return;
-        }
-        let is_nspanel = unsafe { upgrade_window_to_nspanel(ns_window_ptr) };
-        let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
+        };
         let desired_behavior = panel_collection_behavior();
-        // On macOS 26.x SkyLight, a reused hidden panel that was previously shown over a native
-        // fullscreen Space can stay pinned to that Space even with `CanJoinAllSpaces` set.
-        // When the window is not on the active Space, force-detach via `orderOut` and clear +
-        // re-apply `collectionBehavior` so SkyLight rebinds Space membership before ordering front.
+        // If a reused hidden panel ever lost active Space membership, detach via `orderOut` and
+        // re-apply `collectionBehavior` before ordering front (never touching `styleMask`).
         if !win.isOnActiveSpace() {
             tracing::debug!(
                 "Beck panel not on active Space before show; forcing orderOut + collectionBehavior rebind"
@@ -698,12 +743,6 @@ mod mac {
             win.setCollectionBehavior(desired_behavior);
         } else if win.collectionBehavior() != desired_behavior {
             win.setCollectionBehavior(desired_behavior);
-        }
-        if is_nspanel {
-            let desired_mask = panel_style_mask(win.styleMask());
-            if win.styleMask() != desired_mask {
-                win.setStyleMask(desired_mask);
-            }
         }
         if win.level() != PANEL_WINDOW_LEVEL {
             win.setLevel(PANEL_WINDOW_LEVEL);
@@ -718,15 +757,6 @@ mod mac {
         {
             win.makeFirstResponder(Some(&web_view));
         }
-
-        // Only fall back to legacy app activation if NSPanel upgrade was unavailable.
-        if !is_nspanel {
-            let mtm = unsafe { MainThreadMarker::new_unchecked() };
-            let app = NSApplication::sharedApplication(mtm);
-            #[allow(deprecated)]
-            app.activateIgnoringOtherApps(true);
-            win.makeKeyAndOrderFront(None);
-        }
     }
 
     /// Hides the panel without destroying the WebView, applying the explicit focus policy.
@@ -734,10 +764,9 @@ mod mac {
     /// # Safety
     /// Must be called on the main thread with a valid `NSWindow*`.
     pub unsafe fn hide_panel(ns_window_ptr: *mut c_void, policy: HideFocusPolicy) {
-        if ns_window_ptr.is_null() {
+        let Some(win) = (unsafe { resolve_panel_window(ns_window_ptr) }) else {
             return;
-        }
-        let win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
+        };
         win.orderOut(None);
         match policy {
             HideFocusPolicy::RestorePreviousApp => {
@@ -827,6 +856,14 @@ pub unsafe fn is_panel_visible_and_key(ns_window_ptr: *mut core::ffi::c_void) ->
         let _ = ns_window_ptr;
         true
     }
+}
+
+/// Registers a callback invoked whenever the native `BeckFloatingPanel` resigns key focus.
+pub fn set_panel_resign_key_handler(handler: impl Fn() + Send + Sync + 'static) {
+    #[cfg(target_os = "macos")]
+    mac::set_panel_resign_key_handler(handler);
+    #[cfg(not(target_os = "macos"))]
+    let _ = handler;
 }
 
 /// # Safety
@@ -943,12 +980,12 @@ pub unsafe fn hide_panel_without_restoring(ns_window_ptr: *mut core::ffi::c_void
 mod tests {
     use super::mac::{
         BeckFloatingPanel, PANEL_WINDOW_LEVEL, disable_60fps_cap_on_preferences,
-        panel_active_on_current_space, panel_collection_behavior, panel_style_mask,
+        panel_active_on_current_space, panel_collection_behavior, panel_init_style_mask,
     };
     use objc2::ClassType;
     use objc2::runtime::{AnyClass, AnyObject};
     use objc2::{msg_send, sel};
-    use objc2_app_kit::{NSPanel, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask};
+    use objc2_app_kit::{NSPanel, NSWindowCollectionBehavior, NSWindowStyleMask};
     use objc2_foundation::MainThreadMarker;
 
     #[test]
@@ -972,33 +1009,28 @@ mod tests {
     }
 
     #[test]
-    fn panel_style_mask_enables_nonactivating_panel_and_full_size_content() {
-        let mask = panel_style_mask(NSWindowStyleMask::Borderless);
+    fn panel_init_style_mask_is_borderless_nonactivating_without_runtime_mutation() {
+        let mask = panel_init_style_mask();
         assert!(mask.contains(NSWindowStyleMask::NonactivatingPanel));
-        assert!(mask.contains(NSWindowStyleMask::FullSizeContentView));
         assert!(!mask.contains(NSWindowStyleMask::Titled));
+        assert!(!mask.contains(NSWindowStyleMask::FullSizeContentView));
         assert_eq!(PANEL_WINDOW_LEVEL, 101);
     }
 
     #[test]
-    fn beck_floating_panel_class_is_nspanel_subclass_with_compatible_instance_size() {
+    fn beck_floating_panel_class_is_nspanel_subclass_with_key_and_resign_hooks() {
         let panel_cls = BeckFloatingPanel::class();
         let nspanel_cls = NSPanel::class();
-        let nswindow_cls = NSWindow::class();
         assert_eq!(panel_cls.superclass(), Some(nspanel_cls));
-        assert!(
-            panel_cls.instance_size() <= nswindow_cls.instance_size(),
-            "BeckFloatingPanel instance size ({}) must not exceed NSWindow ({}) for safe object_setClass",
-            panel_cls.instance_size(),
-            nswindow_cls.instance_size()
-        );
         let responds_key: bool =
             unsafe { msg_send![panel_cls, instancesRespondToSelector: sel!(canBecomeKeyWindow)] };
         let responds_main: bool =
             unsafe { msg_send![panel_cls, instancesRespondToSelector: sel!(canBecomeMainWindow)] };
         let responds_equiv: bool =
             unsafe { msg_send![panel_cls, instancesRespondToSelector: sel!(performKeyEquivalent:)] };
-        assert!(responds_key && responds_main && responds_equiv);
+        let responds_resign: bool =
+            unsafe { msg_send![panel_cls, instancesRespondToSelector: sel!(resignKeyWindow)] };
+        assert!(responds_key && responds_main && responds_equiv && responds_resign);
     }
 
     #[test]
