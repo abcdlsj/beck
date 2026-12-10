@@ -166,16 +166,20 @@ impl UpdateManager {
         cache_dir: PathBuf,
         rt: tokio::runtime::Handle,
     ) -> Self {
+        #[cfg(any(debug_assertions, test))]
         let raw_ver = std::env::var("BECK_UPDATE_TEST_VERSION")
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| app_version.to_string());
+        #[cfg(not(any(debug_assertions, test)))]
+        let raw_ver = app_version.to_string();
         let current_ver = parse_semver(&raw_ver);
         let display_ver = current_ver
             .map(|v| v.to_string())
             .unwrap_or_else(|| raw_ver.clone());
 
+        #[cfg(any(debug_assertions, test))]
         let (manifest_url, allow_localhost) = match std::env::var("BECK_UPDATE_MANIFEST_URL") {
             Ok(custom) if !custom.trim().is_empty() => (custom.trim().to_string(), true),
             _ => (
@@ -183,11 +187,19 @@ impl UpdateManager {
                 false,
             ),
         };
+        #[cfg(not(any(debug_assertions, test)))]
+        let (manifest_url, allow_localhost) = (
+            format!("https://github.com/{REPO_SLUG}/releases/latest/download/latest.json"),
+            false,
+        );
 
+        #[cfg(any(debug_assertions, test))]
         let pubkey_b64 = std::env::var("BECK_UPDATE_TEST_PUBKEY")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| UPDATE_PUBKEY_B64.to_string());
+        #[cfg(not(any(debug_assertions, test)))]
+        let pubkey_b64 = UPDATE_PUBKEY_B64.to_string();
         let pubkey = decode_verifying_key(&pubkey_b64)
             .expect("embedded updater Ed25519 public key must be valid");
 
@@ -254,8 +266,8 @@ impl UpdateManager {
         if self.current_ver.is_none() {
             return;
         }
-        if cfg!(debug_assertions)
-            && std::env::var_os("BECK_UPDATE_MANIFEST_URL").is_none()
+        #[cfg(any(debug_assertions, test))]
+        if std::env::var_os("BECK_UPDATE_MANIFEST_URL").is_none()
             && std::env::var_os("BECK_UPDATE_TEST_VERSION").is_none()
         {
             return;
@@ -1182,8 +1194,15 @@ if ! /bin/mv "$NEW_TMP" "$TARGET_APP"; then
   exit 1
 fi
 
-/bin/rm -rf "$OLD_TMP" "$STAGE_DIR" || true
-/usr/bin/open "$TARGET_APP"
+/bin/rm -rf "$OLD_TMP" || true
+if ! /usr/bin/open "$TARGET_APP"; then
+  rc=$?
+  echo "[updater] relaunch failed rc=$rc"
+  /bin/mkdir -p "${HOME}/Library/Logs" 2>/dev/null || true
+  /bin/cp "$LOG_FILE" "${HOME}/Library/Logs/beck-updater.log" 2>/dev/null || true
+  exit "$rc"
+fi
+/bin/rm -rf "$STAGE_DIR" || true
 "#;
 
 #[cfg(target_os = "macos")]
