@@ -61,3 +61,11 @@ Beck 0.4.11 refines the palette's visual polish with tighter typography, translu
 - **Active Space rebinding** — Beck now rebinds its panel Space membership when summoned on a different desktop Space, so ⌘K consistently opens on the Space you are looking at.
 - **macOS install script** — updated `install-macos.sh` to locate the app bundle under the workspace `target/release` path.
 
+## [0.4.12] - 2026-12-10
+
+Beck 0.4.12 fixes summoning the palette over fullscreen macOS apps like Chrome, so pressing ⌘K reliably opens Beck right over your current fullscreen Space without pulling you back to the desktop.
+
+### Fixed
+- **Fullscreen palette summon** — pressing ⌘K while inside a native fullscreen app (such as fullscreen Chrome) now consistently displays the palette above the active fullscreen Space instead of failing to appear or switching Spaces.
+- **Focus and Space stability** — opening and dismissing Beck over fullscreen apps and across desktop Spaces no longer steals app focus or leaves the palette stranded on another Space.
+
