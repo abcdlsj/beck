@@ -1,3 +1,15 @@
+//! NOTE: macOS fullscreen overlay invariants for Beck's floating launcher panel.
+//!
+//! - `NSWindowStyleMask::NonactivatingPanel` MUST be declared at construction time via
+//!   `initWithContentRect:styleMask:backing:defer:` on a real `NSPanel` subclass
+//!   (`BeckFloatingPanel`). Mutating `styleMask` or swapping classes via `object_setClass`
+//!   after window creation causes SkyLight to detach the window's Space membership so it
+//!   cannot attach to native fullscreen Spaces (even with `CanJoinAllSpaces |
+//!   FullScreenAuxiliary` and `level = 101`).
+//! - Keep the original Tauri/Tao shell `NSWindow` parked/hidden and reparent its WebView
+//!   into the birth-initialized `BeckFloatingPanel`, mapping the shell pointer in
+//!   `HOSTED_PANELS` so all show/hide/geometry helpers target the real panel.
+
 use anyhow::Result;
 use std::path::Path;
 
