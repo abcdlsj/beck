@@ -326,6 +326,7 @@ pub struct BeckDaemon {
     pub rt: tokio::runtime::Handle,
     pub updater: Arc<crate::updater::UpdateManager>,
     pub workspace: RwLock<LoadedWorkspaceConfig>,
+    config_load_error: Mutex<Option<String>>,
     pub rates: RwLock<ExchangeRates>,
     pub apps: RwLock<Vec<AppInfo>>,
     pub search: RwLock<SearchEngine>,
@@ -372,7 +373,10 @@ impl BeckDaemon {
         // Empty hint generates/loads a persistent unique device_id in `sync_meta`
         let db = Arc::new(StateDb::open(&paths.state_db(), blobs, "")?);
 
-        let loaded = LoadedWorkspaceConfig::load(&paths)?;
+        let (loaded, config_load_error) = LoadedWorkspaceConfig::load_or_fallback(&paths);
+        if let Some(ref err) = config_load_error {
+            eprintln!("[beck] {err}");
+        }
         let _ = db.run_history_maintenance(
             loaded.config.clipboard.retention_days,
             loaded.config.clipboard.max_items,
@@ -415,6 +419,7 @@ impl BeckDaemon {
             rt: rt.clone(),
             updater,
             workspace: RwLock::new(loaded),
+            config_load_error: Mutex::new(config_load_error),
             rates: RwLock::new(rates),
             apps: RwLock::new(Vec::new()),
             search: RwLock::new(search),
@@ -611,17 +616,35 @@ impl BeckDaemon {
             let handle = app_handle.clone();
             if let Ok(watcher) =
                 ConfigWatcher::start(&self.paths.config_dir, move |affects_synced_files| {
-                    if d.reload_workspace_config().is_ok() {
-                        let suppressed = d.config_watcher_suppressor.is_suppressed();
-                        if affects_synced_files && !suppressed {
-                            d.schedule_config_sync();
+                    match d.reload_workspace_config() {
+                        Ok(()) => {
+                            let suppressed = d.config_watcher_suppressor.is_suppressed();
+                            if affects_synced_files && !suppressed {
+                                d.schedule_config_sync();
+                            }
+                            if !suppressed {
+                                let _ = handle.emit(
+                                    "beck:feedback",
+                                    FooterFeedbackEvent {
+                                        message: "Config reloaded".into(),
+                                        is_error: false,
+                                    },
+                                );
+                            }
                         }
-                        if !suppressed {
+                        Err(err) => {
+                            let detail = format!("{err:#}");
+                            let first_line =
+                                detail.lines().next().unwrap_or("invalid config.toml");
+                            let message =
+                                format!("Config error (kept previous): {first_line}");
+                            eprintln!("[beck] {message}");
+                            *d.config_load_error.lock() = Some(message.clone());
                             let _ = handle.emit(
                                 "beck:feedback",
                                 FooterFeedbackEvent {
-                                    message: "Config reloaded".into(),
-                                    is_error: false,
+                                    message,
+                                    is_error: true,
                                 },
                             );
                         }
@@ -845,6 +868,7 @@ impl BeckDaemon {
             .collect();
         *self.clipboard_blacklist.write() = blacklist;
         *self.workspace.write() = loaded;
+        *self.config_load_error.lock() = None;
         self.invalidate_s3_engine();
         self.rebuild_catalog();
         self.run_history_maintenance(None);
@@ -1212,6 +1236,16 @@ impl BeckDaemon {
                 }
             }
         });
+
+        if let Some(message) = self.config_load_error.lock().clone() {
+            let _ = app_handle.emit(
+                "beck:feedback",
+                FooterFeedbackEvent {
+                    message,
+                    is_error: true,
+                },
+            );
+        }
 
         // Throttled background pull for remote S3 incremental ops on panel wake (Section 4.4)
         self.trigger_wake_s3_sync(app_handle.clone());
@@ -1631,6 +1665,11 @@ impl BeckDaemon {
             }
             if let Some(login_status) = updated_login_status {
                 ws.config.general.launch_at_login = login_status.is_enabled();
+            }
+            if self.config_load_error.lock().is_some() {
+                return Err(anyhow::anyhow!(
+                    "config.toml has syntax errors — fix it before saving settings"
+                ));
             }
             ws.config.save(&self.paths.config_file())?;
             let login_status =
@@ -3199,6 +3238,11 @@ impl BeckDaemon {
             if let Some(v) = patch.s3_prefix {
                 let s = v.trim().to_string();
                 ws.config.sync.s3.prefix = if s.is_empty() { "beck/".into() } else { s };
+            }
+            if self.config_load_error.lock().is_some() {
+                return Err(anyhow::anyhow!(
+                    "config.toml has syntax errors — fix it before saving sync settings"
+                ));
             }
             ws.config.save(&self.paths.config_file())?;
         }

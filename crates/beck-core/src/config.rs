@@ -412,6 +412,27 @@ impl LoadedWorkspaceConfig {
             scripts,
         })
     }
+
+    /// Loads workspace config on startup, falling back to in-memory defaults if
+    /// `config.toml` / `local.toml` cannot be parsed. Never renames or modifies
+    /// the user's on-disk file so Git/S3 sync stays clean.
+    pub fn load_or_fallback(paths: &BeckPaths) -> (Self, Option<String>) {
+        match Self::load(paths) {
+            Ok(loaded) => (loaded, None),
+            Err(err) => {
+                let reason = format!("{err:#}");
+                let first_line = reason.lines().next().unwrap_or("invalid config.toml");
+                let summary = format!("Config parse failed (using defaults): {first_line}");
+                let fallback = Self {
+                    config: BeckConfig::default(),
+                    snippets: load_snippets(&paths.snippets_dir()).unwrap_or_default(),
+                    prompts: load_prompts(&paths.prompts_dir()).unwrap_or_default(),
+                    scripts: load_scripts(&paths.scripts_dir()).unwrap_or_default(),
+                };
+                (fallback, Some(summary))
+            }
+        }
+    }
 }
 
 fn merge_toml_values(base: &mut toml::Value, overlay: toml::Value) {
@@ -795,6 +816,28 @@ mod tests {
         assert_eq!(overridden.config.clipboard.normalized_enter_action(), "paste");
         assert!(!overridden.config.clipboard.is_copy_on_enter());
         assert_eq!(overridden.config.clipboard.retention_days, 30);
+
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn load_or_fallback_keeps_broken_config_file_untouched() {
+        let base = std::env::temp_dir().join(format!("beck-cfg-broken-{}", uuid::Uuid::new_v4()));
+        let paths = BeckPaths::from_roots(
+            base.join("config"),
+            base.join("state"),
+            base.join("cache"),
+        );
+        paths.seed_defaults_if_missing().unwrap();
+
+        let broken = "[general\nhotkey = \"Command+Space\"\n";
+        fs::write(paths.config_file(), broken).unwrap();
+
+        let (loaded, err) = LoadedWorkspaceConfig::load_or_fallback(&paths);
+        assert!(err.is_some(), "expected parse error summary");
+        assert_eq!(loaded.config.general.hotkey, "Option+Space");
+        // User's broken config.toml must remain untouched on disk (no rename/overwrite).
+        assert_eq!(fs::read_to_string(paths.config_file()).unwrap(), broken);
 
         let _ = fs::remove_dir_all(base);
     }
