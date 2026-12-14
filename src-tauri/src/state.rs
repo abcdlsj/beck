@@ -3408,12 +3408,17 @@ mod initial_reveal_tests {
     #[test]
     fn config_watcher_suppressor_never_shortens_longer_cooldown() {
         let sup = ConfigWatcherSuppressor::new();
-        sup.extend_cooldown_ms(160);
+        sup.extend_cooldown_ms(10_000);
+        let longer_until = sup.until_ms.load(std::sync::atomic::Ordering::Acquire);
         sup.extend_cooldown_ms(10);
-        std::thread::sleep(Duration::from_millis(45));
+        let after_shorter_until = sup.until_ms.load(std::sync::atomic::Ordering::Acquire);
+        assert_eq!(
+            after_shorter_until, longer_until,
+            "shorter cooldown must not overwrite an existing longer cooldown"
+        );
         assert!(
             sup.is_suppressed(),
-            "shorter cooldown must not overwrite an existing longer cooldown"
+            "suppressor must remain active under the existing longer cooldown"
         );
     }
 }
