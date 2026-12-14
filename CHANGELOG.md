@@ -69,3 +69,12 @@ Beck 0.4.12 fixes summoning the palette over fullscreen macOS apps like Chrome, 
 - **Fullscreen palette summon** — pressing ⌘K while inside a native fullscreen app (such as fullscreen Chrome) now consistently displays the palette above the active fullscreen Space instead of failing to appear or switching Spaces.
 - **Focus and Space stability** — opening and dismissing Beck over fullscreen apps and across desktop Spaces no longer steals app focus or leaves the palette stranded on another Space.
 
+## [0.4.13] - 2026-12-14
+
+Beck 0.4.13 fixes CJK text sizing inside AI response inline code, aligns quick-slot shortcut badges with system keycap symbols, and falls back gracefully to default settings when `config.toml` has syntax errors.
+
+### Fixed
+- **Inline code CJK sizing:** AI response inline code now uses a `size-adjust` monospace alias at `1em` so CJK characters stay full-sized with surrounding prose while Latin monospace stays visually balanced.
+- **Shortcut keycap alignment:** slot badges (`⇥ N`) and keycap tokens now consistently use the system sans-serif stack (`SF Pro Text` / `-apple-system`) to avoid monospace symbol fallback misalignment.
+- **Resilient config reload:** malformed `config.toml` files now fall back cleanly to defaults and emit a reload error instead of breaking startup or settings reloads.
+
