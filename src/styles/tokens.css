@@ -26,11 +26,28 @@
     U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
+@font-face {
+  font-family: "Beck Inline Mono";
+  font-style: normal;
+  font-weight: 400;
+  size-adjust: 92%;
+  src: local("JetBrains Mono"), local("SF Mono"), local("Menlo"), local("Consolas");
+}
+
+@font-face {
+  font-family: "Beck Inline Mono";
+  font-style: normal;
+  font-weight: 600;
+  size-adjust: 92%;
+  src: local("JetBrains Mono SemiBold"), local("JetBrains Mono Bold"), local("SF Mono Semibold"), local("Menlo Bold");
+}
+
 :root {
   --font-ui: "Space Grotesk", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
   --font-keycap: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
   --font-text: "JetBrains Mono", "JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "JetBrainsMonoNL Nerd Font", ui-monospace, Menlo, "PingFang SC", monospace;
   --font-mono: "JetBrains Mono", "JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "JetBrainsMonoNL Nerd Font", ui-monospace, Menlo, monospace;
+  --font-inline-code: "Beck Inline Mono", "PingFang SC", "Hiragino Sans GB", monospace;
 
   /* Motion */
   --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
