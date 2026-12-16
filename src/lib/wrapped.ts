@@ -575,15 +575,24 @@ export async function renderWrappedPosterPng(
   ctx.font = `400 22px ${UI_FONT}`;
   ctx.fillText(subText, spX, heroY + 158);
 
-  // Summon Flow Strip (topWakeSource -> topApp)
+  // Summon Flow Strip (topWakeSource -> topApp) — fitted capsule
   const wakeSrc = report.top_wake_sources?.[0];
   const destApp = report.top_apps[0];
   if (wakeSrc && destApp) {
     const flowY = heroY + 214;
-    roundRectPath(ctx, spX, flowY, spInnerW, 44, 9);
-    ctx.fillStyle = 'rgba(255,255,255,0.035)';
+    const tagTxt = zh ? '跃迁' : 'FLOW';
+    ctx.font = `500 14px ${MONO_FONT}`;
+    const tagW = ctx.measureText(tagTxt).width;
+    ctx.font = `500 18px ${UI_FONT}`;
+    const srcW = ctx.measureText(wakeSrc.title).width;
+    ctx.font = `600 18px ${UI_FONT}`;
+    const destW = ctx.measureText(destApp.title).width;
+    const capsuleW = Math.min(spInnerW, Math.round(18 + tagW + 14 + srcW + 12 + 24 + destW + 20));
+
+    roundRectPath(ctx, spX, flowY, capsuleW, 44, 10);
+    ctx.fillStyle = 'rgba(255,255,255,0.038)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.09)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.095)';
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
@@ -591,15 +600,13 @@ export async function renderWrappedPosterPng(
     const midFY = flowY + 22;
     ctx.fillStyle = '#7C7C8C';
     ctx.font = `500 14px ${MONO_FONT}`;
-    const tagTxt = zh ? '跃迁' : 'FLOW';
-    ctx.fillText(tagTxt, spX + 16, midFY);
-    const afterTagX = spX + 16 + ctx.measureText(tagTxt).width + 14;
+    ctx.fillText(tagTxt, spX + 18, midFY);
+    const afterTagX = spX + 18 + tagW + 14;
 
     ctx.fillStyle = '#C8C8D4';
     ctx.font = `500 18px ${UI_FONT}`;
-    const srcTxt = wakeSrc.title;
-    ctx.fillText(srcTxt, afterTagX, midFY);
-    const arrowX = afterTagX + ctx.measureText(srcTxt).width + 12;
+    ctx.fillText(wakeSrc.title, afterTagX, midFY);
+    const arrowX = afterTagX + srcW + 12;
 
     ctx.fillStyle = CORAL;
     ctx.font = `600 18px ${UI_FONT}`;
@@ -607,7 +614,7 @@ export async function renderWrappedPosterPng(
 
     ctx.fillStyle = '#FFFFFF';
     ctx.font = `600 18px ${UI_FONT}`;
-    drawTruncatedText(ctx, destApp.title, arrowX + 28, midFY, spX + spInnerW - (arrowX + 40));
+    drawTruncatedText(ctx, destApp.title, arrowX + 26, midFY, spX + capsuleW - (arrowX + 36));
     ctx.textBaseline = 'top';
   }
 
@@ -800,18 +807,18 @@ export async function renderWrappedPosterPng(
 
     let curX = stageX + p + ctx.measureText(kLbl).width + 18;
     const KBD_FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif';
-    for (const sc of topShortcuts) {
+    topShortcuts.forEach((sc, idx) => {
       ctx.font = `500 16px ${KBD_FONT}`;
-      const kw = ctx.measureText(sc.id).width + 18;
-      if (curX + kw + 64 > t1Split - p) break;
-      roundRectPath(ctx, curX, scMidY - 15, kw, 30, 6);
-      ctx.fillStyle = 'rgba(255,255,255,0.07)';
+      const kw = ctx.measureText(sc.id).width + 20;
+      if (curX + kw + 64 > t1Split - p) return;
+      roundRectPath(ctx, curX, scMidY - 15, kw, 30, 7);
+      ctx.fillStyle = idx === 0 ? 'rgba(250, 74, 82, 0.14)' : 'rgba(255,255,255,0.07)';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+      ctx.strokeStyle = idx === 0 ? 'rgba(250, 74, 82, 0.36)' : 'rgba(255,255,255,0.14)';
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      ctx.fillStyle = '#F2F2F7';
+      ctx.fillStyle = idx === 0 ? '#FFECEE' : '#F2F2F7';
       ctx.textAlign = 'center';
       ctx.fillText(sc.id, curX + kw / 2, scMidY);
       ctx.textAlign = 'left';
@@ -821,7 +828,7 @@ export async function renderWrappedPosterPng(
       const cntTxt = formatNumber(sc.count);
       ctx.fillText(cntTxt, curX + kw + 8, scMidY);
       curX += kw + 8 + ctx.measureText(cntTxt).width + 20;
-    }
+    });
     ctx.textBaseline = 'top';
   }
 
@@ -873,15 +880,22 @@ export async function renderWrappedPosterPng(
     drawTruncatedText(ctx, app.title, icX + 46, midY, 210);
 
     // Proportional hairline bar
-    const barX = rX + rW - 220;
-    const barW = 140;
-    const barH = 6;
-    roundRectPath(ctx, barX, midY - barH / 2, barW, barH, 3);
-    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    const barX = rX + rW - 266;
+    const barW = 186;
+    const barH = 7;
+    roundRectPath(ctx, barX, midY - barH / 2, barW, barH, 3.5);
+    ctx.fillStyle = 'rgba(255,255,255,0.075)';
     ctx.fill();
     const fillW = Math.max(8, Math.round((app.count / maxRunner) * barW));
-    roundRectPath(ctx, barX, midY - barH / 2, fillW, barH, 3);
-    ctx.fillStyle = idx === 0 ? CORAL : 'rgba(255,255,255,0.44)';
+    roundRectPath(ctx, barX, midY - barH / 2, fillW, barH, 3.5);
+    if (idx === 0) {
+      const g = ctx.createLinearGradient(barX, 0, barX + fillW, 0);
+      g.addColorStop(0, '#D82B38');
+      g.addColorStop(1, '#FF6970');
+      ctx.fillStyle = g;
+    } else {
+      ctx.fillStyle = 'rgba(255,255,255,0.44)';
+    }
     ctx.fill();
 
     ctx.fillStyle = '#A8A8B6';
@@ -1120,7 +1134,7 @@ export async function renderWrappedPosterPng(
     },
     {
       label: zh ? '日均操作' : 'DAILY PACE',
-      value: paceVal,
+      value: `${paceVal}${zh ? '/天' : '/d'}`,
       sub: zh
         ? `${report.active_days} 活跃日 · ${formatNumber(report.apps_launched)} 启动`
         : `${report.active_days}d active · ${formatNumber(report.apps_launched)} apps`,

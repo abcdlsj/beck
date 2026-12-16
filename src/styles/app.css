@@ -1929,12 +1929,14 @@
 .wm-flow-strip {
   display: inline-flex;
   align-items: center;
+  align-self: flex-start;
   gap: 6px;
   margin-top: 10px;
-  padding: 5px 9px;
+  padding: 5px 10px;
   border-radius: 7px;
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(255, 255, 255, 0.085);
+  background: rgba(255, 255, 255, 0.038);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   max-width: 100%;
   overflow: hidden;
 }
@@ -2208,10 +2210,17 @@
   letter-spacing: 0.04em;
   line-height: 1;
   color: #f0f0f6;
-  padding: 2.5px 5.5px;
-  border-radius: 4px;
+  padding: 3px 6px;
+  border-radius: 4.5px;
   background: rgba(255, 255, 255, 0.075);
   border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+.wm-kbd.is-primary {
+  background: rgba(250, 74, 82, 0.14);
+  border-color: rgba(250, 74, 82, 0.34);
+  color: #ffecee;
 }
 
 .wm-shortcut-cnt {
@@ -2238,7 +2247,7 @@
 
 .wm-runner-row {
   display: grid;
-  grid-template-columns: 18px 18px minmax(0, 1fr) 68px 34px;
+  grid-template-columns: 18px 20px minmax(0, 1fr) 96px 32px;
   align-items: center;
   gap: 8px;
 }
@@ -2250,17 +2259,19 @@
 }
 
 .wm-runner-icon {
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
+  width: 19px;
+  height: 19px;
+  border-radius: 4.5px;
   object-fit: cover;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.09);
 }
 
 .wm-runner-icon-fallback {
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
+  width: 19px;
+  height: 19px;
+  border-radius: 4.5px;
   background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.09);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2279,20 +2290,20 @@
 }
 
 .wm-runner-bar-track {
-  height: 3.5px;
+  height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.075);
   overflow: hidden;
 }
 
 .wm-runner-bar-fill {
   height: 100%;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.44);
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.56));
 }
 
 .wm-runner-bar-fill.is-second {
-  background: #fa4a52;
+  background: linear-gradient(90deg, #d82b38, #ff6970);
 }
 
 .wm-runner-count {
@@ -2306,14 +2317,20 @@
 .wm-head-badges {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+}
+
+.wm-head-divider {
+  width: 1px;
+  height: 9px;
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .wm-night-badge {
   font-family: var(--font-mono);
   font-size: 9px;
   letter-spacing: 0.06em;
-  color: #7e7e8e;
+  color: #848494;
 }
 
 .wm-peak-pill {
@@ -2337,6 +2354,7 @@
 }
 
 .wm-hour-chart {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
@@ -2345,10 +2363,22 @@
   align-items: end;
   margin-top: 12px;
   padding-bottom: 4px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+}
+
+.wm-hour-chart::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  border-top: 1px dashed rgba(255, 255, 255, 0.045);
+  pointer-events: none;
 }
 
 .wm-hour-col {
+  position: relative;
+  z-index: 1;
   height: 100%;
   display: flex;
   align-items: flex-end;
@@ -2357,7 +2387,7 @@
 .wm-hour-bar {
   width: 100%;
   border-radius: 2px 2px 1px 1px;
-  background: rgba(255, 255, 255, 0.34);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.44) 0%, rgba(255, 255, 255, 0.17) 100%);
   transition: height 180ms var(--ease-out-quint);
 }
 
@@ -2366,8 +2396,10 @@
 }
 
 .wm-hour-bar.is-peak {
-  background: #fa4a52;
-  box-shadow: 0 0 12px rgba(250, 74, 82, 0.55);
+  background: linear-gradient(180deg, #ff747a 0%, #fa4a52 52%, #c62030 100%);
+  box-shadow:
+    0 0 14px rgba(250, 74, 82, 0.55),
+    inset 0 1px 0 rgba(255, 224, 226, 0.65);
 }
 
 .wm-hour-axis {
@@ -2411,7 +2443,7 @@
 .wm-week-bar {
   width: 100%;
   border-radius: 2.5px;
-  background: rgba(255, 255, 255, 0.32);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.16) 100%);
 }
 
 .wm-week-bar.is-empty {
@@ -2419,8 +2451,10 @@
 }
 
 .wm-week-bar.is-peak {
-  background: #fa4a52;
-  box-shadow: 0 0 12px rgba(250, 74, 82, 0.50);
+  background: linear-gradient(180deg, #ff747a 0%, #fa4a52 52%, #c62030 100%);
+  box-shadow:
+    0 0 14px rgba(250, 74, 82, 0.50),
+    inset 0 1px 0 rgba(255, 224, 226, 0.65);
 }
 
 .wm-week-label {
@@ -2445,13 +2479,23 @@
 }
 
 .wm-month-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-family: var(--font-mono);
   font-size: 9px;
   letter-spacing: 0.06em;
-  color: #848494;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.wm-month-key {
+  color: #747482;
+}
+
+.wm-month-val {
+  color: #c8c8d4;
 }
 
 .wm-month-dots {
@@ -2500,10 +2544,10 @@
 }
 
 .wm-ledger-unit {
-  font-size: 16px;
+  font-size: 13.5px;
   font-weight: 500;
-  color: #a0a0ae;
-  margin-left: 2px;
+  color: #8c8c9c;
+  margin-left: 4px;
 }
 
 .wm-ledger-sub {

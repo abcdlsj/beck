@@ -293,14 +293,16 @@ export function WrappedView(props: WrappedViewProps) {
                     {isZh() ? '常用键' : 'KEYS'}
                   </span>
                   <div class="wm-shortcut-items">
-                    <For each={topShortcuts()}>
-                      {(sc) => (
-                        <span class="wm-shortcut-chip" title={sc.title}>
-                          <kbd class="wm-kbd">{sc.id}</kbd>
-                          <span class="wm-shortcut-cnt">{formatNumber(sc.count)}</span>
-                        </span>
-                      )}
-                    </For>
+                  <For each={topShortcuts()}>
+                    {(sc, idx) => (
+                      <span class="wm-shortcut-chip" title={sc.title}>
+                        <kbd class="wm-kbd" classList={{ 'is-primary': idx() === 0 }}>
+                          {sc.id}
+                        </kbd>
+                        <span class="wm-shortcut-cnt">{formatNumber(sc.count)}</span>
+                      </span>
+                    )}
+                  </For>
                   </div>
                 </div>
               </Show>
@@ -384,6 +386,7 @@ export function WrappedView(props: WrappedViewProps) {
                         ? `深夜 ${formatNumber(lateNightCount())}`
                         : `${formatNumber(lateNightCount())} LATE-NIGHT`}
                     </span>
+                    <span class="wm-head-divider" aria-hidden="true" />
                   </Show>
                   <span class="wm-peak-pill">
                     <span class="wm-peak-dot" aria-hidden="true" />
@@ -459,12 +462,18 @@ export function WrappedView(props: WrappedViewProps) {
                   <Show
                     when={peakDayLabel()}
                     fallback={
-                      isZh()
-                        ? `最忙 · ${busiestMonthText()}`
-                        : `PEAK · ${busiestMonthText().toUpperCase()}`
+                      <>
+                        <span class="wm-month-key">{isZh() ? '最忙' : 'PEAK'}</span>
+                        <span class="wm-month-val">{busiestMonthText()}</span>
+                      </>
                     }
                   >
-                    {(day) => (isZh() ? `巅峰 · ${day()}` : `BEST · ${day()}`)}
+                    {(day) => (
+                      <>
+                        <span class="wm-month-key">{isZh() ? '巅峰' : 'BEST'}</span>
+                        <span class="wm-month-val">{day()}</span>
+                      </>
+                    )}
                   </Show>
                 </span>
                 <div class="wm-month-dots" aria-hidden="true">
@@ -515,7 +524,10 @@ export function WrappedView(props: WrappedViewProps) {
 
             <div class="wm-ledger-cell">
               <span class="wm-kicker">{isZh() ? '日均操作' : 'DAILY PACE'}</span>
-              <div class="wm-ledger-val">{actionsPerDayText()}</div>
+              <div class="wm-ledger-val">
+                {actionsPerDayText()}
+                <span class="wm-ledger-unit">{isZh() ? '/天' : '/d'}</span>
+              </div>
               <span class="wm-ledger-sub">
                 {isZh()
                   ? `${props.report.active_days} 活跃日 · ${formatNumber(props.report.apps_launched)} 启动`
