@@ -66,7 +66,8 @@ const WEEKDAYS_EN = [
 
 const WEEKDAYS_ZH = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
 
-const WEEKDAY_CAPS = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+const WEEKDAY_SHORT_EN = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+const WEEKDAY_SHORT_ZH = ['一', '二', '三', '四', '五', '六', '日'];
 
 const DEV_APP_KEYWORDS = [
   'ghostty',
@@ -119,9 +120,20 @@ export function formatFirstUsedDate(iso: string | null, zh: boolean): string {
   const parts = iso.split('-').map((p) => Number(p));
   if (parts.length !== 3 || parts.some((p) => Number.isNaN(p))) return iso;
   const [y, m, d] = parts;
-  if (zh) return `${y}年${m}月${d}日`;
+  if (zh) return `${y}.${String(m).padStart(2, '0')}.${String(d).padStart(2, '0')}`;
   const mon = MONTHS_SHORT_EN[Math.max(0, Math.min(11, m - 1))];
   return `${mon} ${d}, ${y}`;
+}
+
+export function formatTimeSavedShort(secs: number, zh: boolean): string {
+  if (secs < 60) return zh ? `${secs} 秒` : `${secs}s`;
+  if (secs < 3600) {
+    const m = Math.max(1, Math.round(secs / 60));
+    return zh ? `${m} 分钟` : `${m}m`;
+  }
+  const hrs = secs / 3600;
+  const formatted = hrs >= 10 ? String(Math.round(hrs)) : hrs.toFixed(1).replace(/\.0$/, '');
+  return zh ? `${formatted} 小时` : `${formatted}h`;
 }
 
 export function getMonthName(month1Based: number, zh: boolean): string {
@@ -132,12 +144,6 @@ export function getMonthName(month1Based: number, zh: boolean): string {
 export function getWeekdayName(weekday0Mon: number, zh: boolean): string {
   const idx = Math.max(0, Math.min(6, weekday0Mon || 0));
   return zh ? WEEKDAYS_ZH[idx] : WEEKDAYS_EN[idx];
-}
-
-export function getWeekdayKeycaps(weekday0Mon: number): [string, string, string] {
-  const idx = Math.max(0, Math.min(6, weekday0Mon || 0));
-  const code = WEEKDAY_CAPS[idx];
-  return [code[0], code[1], code[2]];
 }
 
 export function deriveArchetype(report: UsageStatsReport, zh: boolean): WrappedArchetype {
@@ -172,51 +178,51 @@ export function deriveArchetype(report: UsageStatsReport, zh: boolean): WrappedA
     hacker: {
       en: [
         'Hacker',
-        "It's safe to say that you build the world around you. For this, you rely on sharp tools that keep you locked into flow.",
+        'You build the world around you with sharp tools — every invocation straight into flow.',
       ],
       zh: [
         '极客构建者',
-        '你习惯用最趁手的工具构建世界。从终端到编辑器，每一次唤起都直奔心流。',
+        '以锋利工具构建世界。从终端到编辑器，每一次唤起都直奔心流。',
       ],
     },
     clipboard: {
       en: [
         'Clipboard Ninja',
-        'Nothing slips past your clipboard. You move snippets, links, and ideas across apps at the speed of thought.',
+        'Nothing slips past your clipboard. Snippets, links, and ideas move at the speed of thought.',
       ],
       zh: [
         '剪贴板大师',
-        '剪贴板是你的第二大脑。文字、代码与灵感在你指尖无缝流转，从不遗失。',
+        '剪贴板是你的第二大脑。文字、代码与灵感在你指尖无缝流转。',
       ],
     },
     architect: {
       en: [
         'Flow Architect',
-        'Consistency is your superpower. Every shortcut and quick launch compounds into an effortless daily rhythm.',
+        'Consistency is your edge. Every shortcut compounds into an effortless daily rhythm.',
       ],
       zh: [
         '节奏建筑师',
-        '克制而稳定的日常节奏，让每一次快捷键唤起都沉淀为顺滑的肌肉记忆。',
+        '克制而稳定的日常节奏，让每一次快捷键唤起都沉淀为肌肉记忆。',
       ],
     },
     speedrunner: {
       en: [
         'Speedrunner',
-        "You never hunt through menus or docks. One keystroke, instant intent, straight to what matters.",
+        'Zero hunting through menus or docks. One keystroke, instant intent, straight to action.',
       ],
       zh: [
         '极速键盘流',
-        '从不在菜单与程序坞中翻找。一键唤起，意图直达，把时间留给真正重要的事。',
+        '从不在菜单与程序坞中翻找。一键唤起，意图直达核心动作。',
       ],
     },
     explorer: {
       en: [
         'Explorer',
-        'Your command palette journey has just begun. Every app and command you invoke shapes a faster workflow.',
+        'Your command palette journey has just begun. Every invoke shapes a faster workflow.',
       ],
       zh: [
         '效率探索者',
-        '你的命令面板之旅刚刚启程。每一次唤起与执行，都在重塑更顺手的工作流。',
+        '命令面板之旅刚刚启程。每一次唤起与执行，都在塑形更顺手的工作流。',
       ],
     },
   };
@@ -226,7 +232,7 @@ export function deriveArchetype(report: UsageStatsReport, zh: boolean): WrappedA
     id,
     title,
     description,
-    eyebrow: zh ? '使用画像' : 'APP TRENDS',
+    eyebrow: zh ? '使用画像' : 'ARCHETYPE',
   };
 }
 
@@ -258,723 +264,797 @@ function roundRectPath(
   ctx.closePath();
 }
 
-function drawCrimsonRibbonBackdrop(
+function drawBeckEmblem(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  color: string,
+) {
+  ctx.save();
+  ctx.translate(x, y);
+  const s = size / 64;
+  ctx.scale(s, s);
+  ctx.fillStyle = color;
+
+  ctx.save();
+  ctx.translate(17.25, 38);
+  ctx.rotate((-42 * Math.PI) / 180);
+  roundRectPath(ctx, -6.25, -11, 12.5, 22, 4.5);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(34.25, 36);
+  ctx.rotate((35 * Math.PI) / 180);
+  roundRectPath(ctx, -6.25, -21, 12.5, 42, 4.5);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.beginPath();
+  ctx.arc(51, 14, 6.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawWrappedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  lineHeight: number,
+  maxLines: number,
+) {
+  const isCjk = /[\u4e00-\u9fff]/.test(text);
+  const tokens = isCjk ? Array.from(text) : text.split(/\s+/);
+  const lines: string[] = [];
+  let current = '';
+
+  for (const tok of tokens) {
+    const candidate = current ? (isCjk ? current + tok : `${current} ${tok}`) : tok;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      if (current) lines.push(current);
+      current = tok;
+      if (lines.length >= maxLines - 1) break;
+    }
+  }
+  if (current && lines.length < maxLines) lines.push(current);
+
+  lines.forEach((line, idx) => {
+    ctx.fillText(line, x, y + idx * lineHeight);
+  });
+}
+
+function drawTruncatedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+) {
+  if (ctx.measureText(text).width <= maxWidth) {
+    ctx.fillText(text, x, y);
+    return;
+  }
+  let s = text;
+  while (s.length > 1 && ctx.measureText(`${s}…`).width > maxWidth) {
+    s = s.slice(0, -1);
+  }
+  ctx.fillText(`${s}…`, x, y);
+}
+
+function drawSculptedRibbonBackdrop(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
   w: number,
   h: number,
+  angleDeg = 42,
 ) {
   ctx.save();
-  ctx.beginPath();
-  ctx.rect(x, y, w, h);
-  ctx.clip();
+  const rad = (angleDeg * Math.PI) / 180;
+  const cx = x + w * 0.5;
+  const cy = y + h * 0.5;
+  const span = Math.hypot(w, h) * 0.55;
+  const dx = Math.cos(rad) * span;
+  const dy = Math.sin(rad) * span;
 
-  // Deep obsidian crimson base
-  ctx.fillStyle = '#060102';
+  const grad = ctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
+  grad.addColorStop(0.0, '#050102');
+  grad.addColorStop(0.18, '#090203');
+  grad.addColorStop(0.24, '#040102');
+  grad.addColorStop(0.26, '#230407');
+  grad.addColorStop(0.33, '#9E131D');
+  grad.addColorStop(0.375, '#FA4A52');
+  grad.addColorStop(0.386, '#FF8B84');
+  grad.addColorStop(0.394, '#0C0204');
+  grad.addColorStop(0.45, '#050102');
+  grad.addColorStop(0.47, '#2B0408');
+  grad.addColorStop(0.55, '#C41A24');
+  grad.addColorStop(0.605, '#FF5C58');
+  grad.addColorStop(0.616, '#FF9E96');
+  grad.addColorStop(0.625, '#0E0204');
+  grad.addColorStop(0.68, '#050102');
+  grad.addColorStop(0.71, '#34060B');
+  grad.addColorStop(0.79, '#B01620');
+  grad.addColorStop(0.845, '#F2474E');
+  grad.addColorStop(0.86, '#100204');
+  grad.addColorStop(1.0, '#050102');
+  ctx.fillStyle = grad;
   ctx.fillRect(x, y, w, h);
 
-  // Sculptural folded crimson metallic satin ribbons with razor-sharp shadow valleys
-  const diagGrad = ctx.createLinearGradient(x, y + h, x + w, y);
-  diagGrad.addColorStop(0.0, '#050102');
-  diagGrad.addColorStop(0.18, '#090203');
-  diagGrad.addColorStop(0.24, '#220407');
-  diagGrad.addColorStop(0.32, '#9D121B');
-  diagGrad.addColorStop(0.37, '#F24344');
-  diagGrad.addColorStop(0.382, '#FF8078');
-  diagGrad.addColorStop(0.392, '#0B0203');
-  diagGrad.addColorStop(0.45, '#050102');
-  diagGrad.addColorStop(0.47, '#2A0408');
-  diagGrad.addColorStop(0.55, '#C61923');
-  diagGrad.addColorStop(0.605, '#FF5D56');
-  diagGrad.addColorStop(0.616, '#FF9890');
-  diagGrad.addColorStop(0.628, '#0E0204');
-  diagGrad.addColorStop(0.68, '#060102');
-  diagGrad.addColorStop(0.71, '#34060B');
-  diagGrad.addColorStop(0.80, '#B21620');
-  diagGrad.addColorStop(0.85, '#EF4546');
-  diagGrad.addColorStop(0.865, '#100204');
-  diagGrad.addColorStop(1.0, '#050102');
-  ctx.fillStyle = diagGrad;
+  // Subtle vignette
+  const vig = ctx.createRadialGradient(
+    cx,
+    cy,
+    Math.min(w, h) * 0.2,
+    cx,
+    cy,
+    Math.max(w, h) * 0.72,
+  );
+  vig.addColorStop(0, 'rgba(0,0,0,0.04)');
+  vig.addColorStop(1, 'rgba(0,0,0,0.62)');
+  ctx.fillStyle = vig;
   ctx.fillRect(x, y, w, h);
-
-  // Subtle fine metallic silk grain
-  const grainCanvas = document.createElement('canvas');
-  grainCanvas.width = 96;
-  grainCanvas.height = 96;
-  const gctx = grainCanvas.getContext('2d');
-  if (gctx) {
-    const img = gctx.createImageData(96, 96);
-    for (let i = 0; i < img.data.length; i += 4) {
-      const v = ((i * 2654435761) >>> 24) & 0xff;
-      img.data[i] = v;
-      img.data[i + 1] = v;
-      img.data[i + 2] = v;
-      img.data[i + 3] = 24;
-    }
-    gctx.putImageData(img, 0, 0);
-    const pat = ctx.createPattern(grainCanvas, 'repeat');
-    if (pat) {
-      ctx.globalCompositeOperation = 'overlay';
-      ctx.fillStyle = pat;
-      ctx.fillRect(x, y, w, h);
-    }
-  }
-
   ctx.restore();
 }
 
-function drawBeckEmblem(ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number) {
+function drawAnalogGrain(ctx: CanvasRenderingContext2D, w: number, h: number, alpha = 0.045) {
+  const tile = document.createElement('canvas');
+  tile.width = 128;
+  tile.height = 128;
+  const tctx = tile.getContext('2d');
+  if (!tctx) return;
+  const img = tctx.createImageData(128, 128);
+  let seed = 133791;
+  for (let i = 0; i < img.data.length; i += 4) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const v = seed >>> 24;
+    img.data[i] = v;
+    img.data[i + 1] = v;
+    img.data[i + 2] = v;
+    img.data[i + 3] = Math.round(alpha * 255);
+  }
+  tctx.putImageData(img, 0, 0);
+  const pat = ctx.createPattern(tile, 'repeat');
+  if (!pat) return;
   ctx.save();
-  ctx.translate(cx, cy);
-  const s = size / 64;
-  ctx.scale(s, s);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-  ctx.shadowBlur = 18;
-  ctx.shadowOffsetY = 6;
-
-  // Short left tick of Beck's geometric checkmark
-  ctx.save();
-  ctx.translate(-14, 7);
-  ctx.rotate((-42 * Math.PI) / 180);
-  roundRectPath(ctx, -6.5, -13, 13, 24, 4.5);
-  ctx.fill();
-  ctx.restore();
-
-  // Tall right stroke
-  ctx.save();
-  ctx.translate(3, 6);
-  ctx.rotate((35 * Math.PI) / 180);
-  roundRectPath(ctx, -6.5, -24, 13, 46, 4.5);
-  ctx.fill();
-  ctx.restore();
-
-  // Signature floating dot top-right
-  ctx.beginPath();
-  ctx.arc(21, -20, 7.2, 0, Math.PI * 2);
-  ctx.fill();
-
+  ctx.fillStyle = pat;
+  ctx.fillRect(0, 0, w, h);
   ctx.restore();
 }
 
 /**
- * Renders a 2x Retina (2400 × 1400) shareable PNG of Beck Wrapped directly on an offscreen
- * HTML5 Canvas — zero CORS taint, pixel-crisp typography, identical bento structure to the UI.
+ * Renders the Beck Wrapped Obsidian & Coral Satin Editorial Poster at 2x Retina
+ * (1960 × 1160) for high-resolution PNG export.
  */
 export async function renderWrappedPosterPng(
   report: UsageStatsReport,
   zh: boolean,
 ): Promise<string> {
-  const W = 2400;
-  const H = 1400;
+  const W = 1960;
+  const H = 1160;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas 2D context unavailable');
+  if (!ctx) throw new Error('Canvas 2D unavailable');
 
-  const uiFont =
-    '"Space Grotesk", -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif';
+  const UI_FONT = '"Space Grotesk", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+  const MONO_FONT = '"JetBrains Mono", "SF Mono", Menlo, monospace';
+  const CORAL = '#FA4A52';
+  const HAIRLINE = 'rgba(255, 255, 255, 0.085)';
 
-  // 1. Outer satin crimson ribbon frame
-  drawCrimsonRibbonBackdrop(ctx, 0, 0, W, H);
+  // 1. Sculpted obsidian & crimson-coral satin outer backdrop
+  drawSculptedRibbonBackdrop(ctx, 0, 0, W, H, 42);
+  drawAnalogGrain(ctx, W, H, 0.05);
 
-  // Subtle vignette over outer canvas
-  const outerVig = ctx.createRadialGradient(W * 0.5, H * 0.5, W * 0.25, W * 0.5, H * 0.5, W * 0.68);
-  outerVig.addColorStop(0, 'rgba(0,0,0,0.08)');
-  outerVig.addColorStop(1, 'rgba(0,0,0,0.62)');
-  ctx.fillStyle = outerVig;
-  ctx.fillRect(0, 0, W, H);
-
-  // 2. Main bento board frame
-  const padX = 104;
-  const padY = 96;
+  // 2. Floating obsidian monolith container
+  const padX = 64;
+  const padY = 56;
   const bx = padX;
   const by = padY;
   const bw = W - padX * 2;
   const bh = H - padY * 2;
+  const radius = 28;
 
   ctx.save();
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-  ctx.shadowBlur = 72;
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+  ctx.shadowBlur = 64;
   ctx.shadowOffsetY = 24;
-  roundRectPath(ctx, bx, by, bw, bh, 28);
-  ctx.fillStyle = '#09090B';
+  roundRectPath(ctx, bx, by, bw, bh, radius);
+  ctx.fillStyle = '#0A0A0E';
   ctx.fill();
   ctx.restore();
 
+  // Clip everything inside monolith
   ctx.save();
-  roundRectPath(ctx, bx, by, bw, bh, 28);
+  roundRectPath(ctx, bx, by, bw, bh, radius);
   ctx.clip();
 
-  // Grid geometry: 6 equal columns, 4 virtual rows (Row1=26%, Row2=25%, Row3=24%, Row4=25%)
-  const colW = bw / 6;
-  const r1 = Math.round(bh * 0.255);
-  const r2 = Math.round(bh * 0.245);
-  const r3 = Math.round(bh * 0.245);
-  const r4 = bh - r1 - r2 - r3;
+  // Layout geometry
+  const spineW = Math.round(bw * 0.315);
+  const stageX = bx + spineW;
+  const stageW = bw - spineW;
 
-  const y0 = by;
-  const y1 = y0 + r1;
-  const y2 = y1 + r2;
-  const y3 = y2 + r3;
+  // === LEFT SPINE ===
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(bx, by, spineW, bh);
+  ctx.clip();
 
-  const drawCellSurface = (
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    glowColor = 'rgba(255,255,255,0.03)',
-  ) => {
-    ctx.save();
-    ctx.fillStyle = '#0B0B0E';
-    ctx.fillRect(x, y, w, h);
-    const g = ctx.createRadialGradient(x + w * 0.5, y + h * 0.25, 10, x + w * 0.5, y + h * 0.25, Math.max(w, h) * 0.85);
-    g.addColorStop(0, glowColor);
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(x, y, w, h);
-    ctx.restore();
-  };
+  // Subtle folded satin light sweep on top-left of spine
+  const spineBase = ctx.createLinearGradient(bx, by, bx + spineW, by + bh);
+  spineBase.addColorStop(0, '#12090B');
+  spineBase.addColorStop(0.45, '#0C0B0F');
+  spineBase.addColorStop(1, '#08080B');
+  ctx.fillStyle = spineBase;
+  ctx.fillRect(bx, by, spineW, bh);
 
-  // Preload top app icons
-  const topApps = report.top_apps.slice(0, 4);
-  const loadedIcons = await Promise.all(
-    topApps.map((a) => (a.icon_data_uri ? loadImage(a.icon_data_uri) : Promise.resolve(null))),
+  const ribbonGlow = ctx.createRadialGradient(
+    bx + spineW * 0.12,
+    by + bh * 0.06,
+    12,
+    bx + spineW * 0.18,
+    by + bh * 0.14,
+    spineW * 0.95,
   );
+  ribbonGlow.addColorStop(0, 'rgba(250, 74, 82, 0.24)');
+  ribbonGlow.addColorStop(0.55, 'rgba(180, 22, 34, 0.08)');
+  ribbonGlow.addColorStop(1, 'rgba(10, 10, 14, 0)');
+  ctx.fillStyle = ribbonGlow;
+  ctx.fillRect(bx, by, spineW, bh);
 
-  // --- CELL 1: FIRST USED (Col 0-1, Row 0-1) ---
-  drawCellSurface(bx, y0, colW * 2, r1 + r2, 'rgba(217, 38, 46, 0.08)');
-  // Stylized obsidian folder + ember particles
-  {
-    const fx = bx + colW - 110;
-    const fy = y0 + 135;
-    // Ember dots
-    for (let i = 0; i < 24; i++) {
-      const px = fx + 15 + ((i * 37) % 190);
-      const py = fy - 14 - ((i * 29) % 105);
-      const pr = (i % 3) + 1.2;
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(244, 92, 86, 0.55)' : 'rgba(255, 190, 170, 0.35)';
-      ctx.beginPath();
-      ctx.arc(px, py, pr, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Folder back tab
-    roundRectPath(ctx, fx, fy - 18, 92, 34, 10);
-    ctx.fillStyle = '#18181D';
-    ctx.fill();
-    // Folder body
-    const fGrad = ctx.createLinearGradient(fx, fy, fx, fy + 148);
-    fGrad.addColorStop(0, '#222228');
-    fGrad.addColorStop(1, '#101014');
-    roundRectPath(ctx, fx, fy, 220, 148, 18);
-    ctx.fillStyle = fGrad;
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    // Subtle crimson rim glow inside folder
-    const rim = ctx.createLinearGradient(fx, fy, fx + 220, fy);
-    rim.addColorStop(0, 'rgba(229, 57, 53, 0)');
-    rim.addColorStop(0.5, 'rgba(229, 57, 53, 0.55)');
-    rim.addColorStop(1, 'rgba(229, 57, 53, 0)');
-    ctx.fillStyle = rim;
-    ctx.fillRect(fx + 14, fy + 2, 192, 3);
-    // Faint embossed Beck emblem on folder
-    ctx.save();
-    ctx.globalAlpha = 0.22;
-    drawBeckEmblem(ctx, fx + 110, fy + 76, 54);
-    ctx.restore();
-  }
-  ctx.fillStyle = 'rgba(255,255,255,0.46)';
-  ctx.font = `600 20px ${uiFont}`;
-  ctx.fillText(zh ? '初次使用' : 'FIRST USED', bx + 42, y0 + r1 + r2 - 118);
+  // Soft velvet satin contour on spine
+  const sheen = ctx.createLinearGradient(bx, by, bx + spineW, by + bh * 0.58);
+  sheen.addColorStop(0, 'rgba(250, 74, 82, 0)');
+  sheen.addColorStop(0.42, 'rgba(250, 74, 82, 0.06)');
+  sheen.addColorStop(0.50, 'rgba(255, 134, 128, 0.09)');
+  sheen.addColorStop(0.58, 'rgba(250, 74, 82, 0)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(bx, by, spineW, bh * 0.65);
+
+  const spPad = 48;
+  const spX = bx + spPad;
+  const spInnerW = spineW - spPad * 2;
+
+  // Brand lockup
+  roundRectPath(ctx, spX, by + 44, 44, 44, 11);
+  ctx.fillStyle = CORAL;
+  ctx.fill();
+  drawBeckEmblem(ctx, spX + 7, by + 51, 30, '#FFFFFF');
+
+  ctx.fillStyle = '#F5F5F8';
+  ctx.font = `600 32px ${UI_FONT}`;
+  ctx.textBaseline = 'middle';
+  ctx.fillText('beck', spX + 58, by + 66);
+
+  // Year pill
+  const yearLabel = report.year ? String(report.year) : zh ? '全部' : 'ALL TIME';
+  ctx.font = `500 18px ${MONO_FONT}`;
+  const yrW = ctx.measureText(yearLabel).width + 26;
+  roundRectPath(ctx, bx + spineW - spPad - yrW, by + 48, yrW, 34, 17);
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = '#E4E4EC';
+  ctx.textAlign = 'center';
+  ctx.fillText(yearLabel, bx + spineW - spPad - yrW / 2, by + 65);
+  ctx.textAlign = 'left';
+
+  // Primary Hero Counter
+  const heroY = by + 188;
+  ctx.fillStyle = '#8C8C9B';
+  ctx.font = `500 17px ${MONO_FONT}`;
+  ctx.textBaseline = 'top';
+  ctx.fillText(zh ? '年度唤醒总计' : 'TOTAL SUMMONS', spX, heroY);
+
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = `700 48px ${uiFont}`;
-  ctx.fillText(formatFirstUsedDate(report.first_used_date, zh), bx + 42, y0 + r1 + r2 - 64);
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
-  ctx.font = `400 24px ${uiFont}`;
-  ctx.fillText(
-    zh
-      ? `你已与 Beck 相伴 ${formatNumber(report.days_since_install)} 天`
-      : `You started using Beck ${formatNumber(report.days_since_install)} days ago.`,
-    bx + 42,
-    y0 + r1 + r2 - 26,
-  );
+  ctx.font = `600 112px ${UI_FONT}`;
+  ctx.fillText(formatNumber(report.total_wakes), spX - 4, heroY + 30);
 
-  // --- CELL 2: TIMES OPENED (Col 2, Row 0) ---
-  drawCellSurface(bx + colW * 2, y0, colW, r1);
-  {
-    const ix = bx + colW * 2 + 40;
-    const iy = y0 + 38;
-    roundRectPath(ctx, ix, iy, 82, 82, 20);
-    const bg = ctx.createLinearGradient(ix, iy, ix + 82, iy + 82);
-    bg.addColorStop(0, '#E23B3E');
-    bg.addColorStop(1, '#99121B');
-    ctx.fillStyle = bg;
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    drawBeckEmblem(ctx, ix + 41, iy + 41, 44);
-  }
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `700 50px ${uiFont}`;
-  ctx.fillText(formatNumber(report.total_wakes), bx + colW * 2 + 40, y0 + r1 - 74);
-  ctx.fillStyle = 'rgba(255,255,255,0.52)';
-  ctx.font = `400 24px ${uiFont}`;
-  ctx.fillText(zh ? '唤起次数' : 'Times opened', bx + colW * 2 + 40, y0 + r1 - 34);
+  const timeSaved = formatTimeSavedShort(report.estimated_time_saved_secs, zh);
+  const subText = zh
+    ? `${formatNumber(report.total_actions)} 次执行  ·  省下 ${timeSaved}`
+    : `${formatNumber(report.total_actions)} actions  ·  ${timeSaved} saved`;
+  ctx.fillStyle = '#A8A8B6';
+  ctx.font = `400 22px ${UI_FONT}`;
+  ctx.fillText(subText, spX, heroY + 162);
 
-  // --- CELL 3: COMMANDS RUN (Col 3, Row 0) ---
-  drawCellSurface(bx + colW * 3, y0, colW, r1);
-  {
-    const cx = bx + colW * 3 + colW * 0.5;
-    const cy = y0 + 82;
-    const tiles = [
-      { dx: -90, dy: -36, a: 0.35 },
-      { dx: 0, dy: -46, a: 0.55 },
-      { dx: 92, dy: -32, a: 0.35 },
-      { dx: -12, dy: 28, a: 0.72 },
-    ];
-    for (const tile of tiles) {
-      ctx.save();
-      ctx.globalAlpha = tile.a;
-      roundRectPath(ctx, cx + tile.dx - 28, cy + tile.dy - 28, 56, 56, 14);
-      ctx.fillStyle = '#191920';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.16)';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      ctx.restore();
-    }
-  }
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `700 50px ${uiFont}`;
-  ctx.fillText(formatNumber(report.commands_run), bx + colW * 3 + 40, y0 + r1 - 74);
-  ctx.fillStyle = 'rgba(255,255,255,0.52)';
-  ctx.font = `400 24px ${uiFont}`;
-  ctx.fillText(zh ? '执行命令' : 'Commands run', bx + colW * 3 + 40, y0 + r1 - 34);
+  // Archetype section
+  const archY = by + 516;
+  ctx.fillStyle = CORAL;
+  ctx.fillRect(spX, archY, 44, 3);
 
-  // --- CELL 4: APPS LAUNCHED (Col 4, Row 0) ---
-  drawCellSurface(bx + colW * 4, y0, colW, r1);
-  {
-    const sx = bx + colW * 4 + 34;
-    const sy = y0 + 38;
-    roundRectPath(ctx, sx, sy, colW - 68, 66, 16);
-    ctx.fillStyle = '#141419';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(255,255,255,0.34)';
-    ctx.font = `400 22px ${uiFont}`;
-    ctx.fillText(zh ? '搜索应用与命令…' : 'Search for apps…', sx + 22, sy + 41);
-  }
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `700 50px ${uiFont}`;
-  ctx.fillText(formatNumber(report.apps_launched), bx + colW * 4 + 40, y0 + r1 - 74);
-  ctx.fillStyle = 'rgba(255,255,255,0.52)';
-  ctx.font = `400 24px ${uiFont}`;
-  ctx.fillText(zh ? '启动应用' : 'Apps launched', bx + colW * 4 + 40, y0 + r1 - 34);
+  const archetype = deriveArchetype(report, zh);
+  ctx.fillStyle = '#8C8C9B';
+  ctx.font = `500 16px ${MONO_FONT}`;
+  ctx.fillText(archetype.eyebrow, spX, archY + 26);
 
-  // --- CELL 5: MOST ACTIVE HOUR (Col 5, Row 0) ---
-  drawCellSurface(bx + colW * 5, y0, colW, r1);
-  {
-    const clkX = bx + colW * 5 + colW * 0.56;
-    const clkY = y0 + 96;
-    const rad = 112;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(bx + colW * 5, y0, colW, r1);
-    ctx.clip();
-    const cg = ctx.createRadialGradient(clkX, clkY, 10, clkX, clkY, rad);
-    cg.addColorStop(0, '#222229');
-    cg.addColorStop(1, '#0E0E12');
-    ctx.beginPath();
-    ctx.arc(clkX, clkY, rad, 0, Math.PI * 2);
-    ctx.fillStyle = cg;
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    // Hour ticks
-    for (let i = 0; i < 12; i++) {
-      const ang = (i * Math.PI) / 6;
-      ctx.strokeStyle = i % 3 === 0 ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.16)';
-      ctx.lineWidth = i % 3 === 0 ? 3 : 1.8;
-      ctx.beginPath();
-      ctx.moveTo(clkX + Math.cos(ang) * (rad - 18), clkY + Math.sin(ang) * (rad - 18));
-      ctx.lineTo(clkX + Math.cos(ang) * (rad - 7), clkY + Math.sin(ang) * (rad - 7));
-      ctx.stroke();
-    }
-    // Peak hour hand
-    const hrAng = (((report.peak_hour % 12) / 12) * Math.PI * 2) - Math.PI / 2;
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 5;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(clkX, clkY);
-    ctx.lineTo(clkX + Math.cos(hrAng) * (rad * 0.52), clkY + Math.sin(hrAng) * (rad * 0.52));
-    ctx.stroke();
-    // Minute hand at 12
-    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(clkX, clkY);
-    ctx.lineTo(clkX, clkY - rad * 0.72);
-    ctx.stroke();
-    ctx.fillStyle = '#E53935';
-    ctx.beginPath();
-    ctx.arc(clkX, clkY, 5.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `700 50px ${uiFont}`;
-  ctx.fillText(formatHour12(report.peak_hour, zh), bx + colW * 5 + 40, y0 + r1 - 74);
-  ctx.fillStyle = 'rgba(255,255,255,0.52)';
-  ctx.font = `400 24px ${uiFont}`;
-  ctx.fillText(zh ? '最活跃时段' : 'Most active hour', bx + colW * 5 + 40, y0 + r1 - 34);
+  ctx.fillStyle = '#F6F6FA';
+  ctx.font = `600 46px ${UI_FONT}`;
+  ctx.fillText(archetype.title, spX, archY + 56);
 
-  // --- CELL 6: TOP APP (Col 0-1, Row 2) ---
-  drawCellSurface(bx, y2, colW * 2, r3, 'rgba(255,255,255,0.04)');
-  {
-    const topApp = report.top_apps[0];
-    ctx.fillStyle = 'rgba(255,255,255,0.46)';
-    ctx.font = `600 20px ${uiFont}`;
-    ctx.fillText(zh ? '最常用应用' : 'TOP APP', bx + 42, y2 + r3 - 120);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = `700 48px ${uiFont}`;
-    ctx.fillText(topApp ? topApp.title : '—', bx + 42, y2 + r3 - 64);
-    ctx.fillStyle = 'rgba(255,255,255,0.55)';
-    ctx.font = `400 24px ${uiFont}`;
-    ctx.fillText(
-      topApp
-        ? zh
-          ? `共启动 ${topApp.title} ${formatNumber(topApp.count)} 次`
-          : `You launched ${topApp.title} ${formatNumber(topApp.count)} times.`
-        : zh
-          ? '暂未记录应用启动'
-          : 'Launch apps via Beck to see your #1.',
-      bx + 42,
-      y2 + r3 - 26,
-    );
+  ctx.fillStyle = '#9C9CAA';
+  ctx.font = `400 22px ${UI_FONT}`;
+  drawWrappedText(ctx, archetype.description, spX, archY + 122, spInnerW, 33, 3);
 
-    if (loadedIcons[0]) {
-      const iconSz = 112;
-      const ix = bx + colW * 2 - iconSz - 48;
-      const iy = y2 + Math.round((r3 - iconSz) * 0.42);
-      ctx.save();
-      ctx.shadowColor = 'rgba(0,0,0,0.6)';
-      ctx.shadowBlur = 28;
-      roundRectPath(ctx, ix, iy, iconSz, iconSz, 24);
-      ctx.clip();
-      ctx.drawImage(loadedIcons[0], ix, iy, iconSz, iconSz);
-      ctx.restore();
-    }
-  }
+  // Spine Footer
+  const footY = by + bh - 108;
+  ctx.strokeStyle = HAIRLINE;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(spX, footY);
+  ctx.lineTo(bx + spineW - spPad, footY);
+  ctx.stroke();
 
-  // --- CELL 7: CENTER HERO (Col 2-3, Row 1-2) ---
-  {
-    const hx = bx + colW * 2;
-    const hy = y1;
-    const hw = colW * 2;
-    const hh = r2 + r3;
-    drawCrimsonRibbonBackdrop(ctx, hx, hy, hw, hh);
-    // Subtle top/bottom vignette for hero text legibility
-    const hv = ctx.createRadialGradient(
-      hx + hw * 0.5,
-      hy + hh * 0.5,
-      40,
-      hx + hw * 0.5,
-      hy + hh * 0.5,
-      hw * 0.72,
-    );
-    hv.addColorStop(0, 'rgba(0,0,0,0.18)');
-    hv.addColorStop(1, 'rgba(0,0,0,0.52)');
-    ctx.fillStyle = hv;
-    ctx.fillRect(hx, hy, hw, hh);
+  ctx.fillStyle = '#757584';
+  ctx.font = `500 16px ${MONO_FONT}`;
+  ctx.fillText(zh ? '首次使用' : 'FIRST USED', spX, footY + 24);
+  ctx.fillStyle = '#DCDCE6';
+  ctx.textAlign = 'right';
+  ctx.fillText(formatFirstUsedDate(report.first_used_date, zh), bx + spineW - spPad, footY + 24);
+  ctx.textAlign = 'left';
 
-    drawBeckEmblem(ctx, hx + hw * 0.5, hy + hh * 0.31, 108);
-
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = `700 72px ${uiFont}`;
-    ctx.fillText('Beck', hx + hw * 0.5, hy + hh * 0.56);
-    ctx.fillStyle = 'rgba(255,255,255,0.92)';
-    ctx.font = `600 66px ${uiFont}`;
-    ctx.fillText('Wrapped', hx + hw * 0.5, hy + hh * 0.69);
-
-    // Year pill
-    const pillLabel = report.year ? String(report.year) : zh ? 'ALL' : 'ALL TIME';
-    const pillW = report.year ? 124 : 164;
-    const pillH = 44;
-    const px = hx + (hw - pillW) * 0.5;
-    const py = hy + hh * 0.76;
-    roundRectPath(ctx, px, py, pillW, pillH, 22);
-    ctx.fillStyle = 'rgba(18, 12, 14, 0.72)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(255,255,255,0.9)';
-    ctx.font = `600 24px ${uiFont}`;
-    ctx.fillText(pillLabel, hx + hw * 0.5, py + 30);
-    ctx.textAlign = 'left';
-  }
-
-  // --- CELL 8: MOST PRODUCTIVE DAY (Col 4-5, Row 1) ---
-  drawCellSurface(bx + colW * 4, y1, colW * 2, r2);
-  {
-    const caps = getWeekdayKeycaps(report.busiest_weekday);
-    const gx = bx + colW * 4 + 260;
-    const gy = y1 + 30;
-    const kSz = 56;
-    const kGap = 10;
-    for (let row = 0; row < 3; row++) {
-      for (let col = 0; col < 7; col++) {
-        const kx = gx + col * (kSz + kGap);
-        const ky = gy + row * (kSz + kGap);
-        const isLit = row === 1 && col >= 2 && col <= 4;
-        roundRectPath(ctx, kx, ky, kSz, kSz, 11);
-        ctx.fillStyle = isLit ? '#26262E' : 'rgba(255,255,255,0.03)';
-        ctx.fill();
-        ctx.strokeStyle = isLit ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.06)';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        if (isLit) {
-          ctx.textAlign = 'center';
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = `700 28px ${uiFont}`;
-          ctx.fillText(caps[col - 2], kx + kSz * 0.5, ky + 38);
-          ctx.textAlign = 'left';
-        }
-      }
-    }
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = `700 48px ${uiFont}`;
-    ctx.fillText(getWeekdayName(report.busiest_weekday, zh), bx + colW * 4 + 42, y1 + r2 - 74);
-    ctx.fillStyle = 'rgba(255,255,255,0.52)';
-    ctx.font = `400 24px ${uiFont}`;
-    ctx.fillText(zh ? '最高效的一天' : 'Most productive day', bx + colW * 4 + 42, y1 + r2 - 34);
-  }
-
-  // --- CELL 9: APPS USED (Col 0, Row 3) ---
-  drawCellSurface(bx, y3, colW, r4);
-  {
-    const iconPositions = [
-      { x: bx + 98, y: y3 + 42, sz: 92 },
-      { x: bx + 206, y: y3 + 26, sz: 72 },
-      { x: bx + 24, y: y3 + 66, sz: 62 },
-    ];
-    iconPositions.forEach((pos, i) => {
-      const img = loadedIcons[i + 1] ?? loadedIcons[i];
-      if (!img) return;
-      ctx.save();
-      ctx.globalAlpha = i === 0 ? 1 : 0.78;
-      roundRectPath(ctx, pos.x, pos.y, pos.sz, pos.sz, 18);
-      ctx.clip();
-      ctx.drawImage(img, pos.x, pos.y, pos.sz, pos.sz);
-      ctx.restore();
-    });
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = `700 50px ${uiFont}`;
-    ctx.fillText(formatNumber(report.unique_apps_used), bx + 40, y3 + r4 - 74);
-    ctx.fillStyle = 'rgba(255,255,255,0.52)';
-    ctx.font = `400 24px ${uiFont}`;
-    ctx.fillText(zh ? '使用过的应用' : 'Apps used', bx + 40, y3 + r4 - 34);
-  }
-
-  // --- CELL 10: BUSIEST MONTH (Col 1, Row 3) ---
-  drawCellSurface(bx + colW, y3, colW, r4);
-  {
-    const months = report.monthly_activity;
-    const maxVal = Math.max(1, ...months.map((m) => m.wakes + m.actions));
-    const chartX = bx + colW + 40;
-    const chartY = y3 + 40;
-    const chartW = colW - 80;
-    const chartH = 116;
-    const barGap = chartW / 12;
-    for (let i = 0; i < 12; i++) {
-      const m = months[i] ?? { month: i + 1, wakes: 0, actions: 0 };
-      const val = m.wakes + m.actions;
-      const barH = val === 0 ? 10 : Math.max(18, (val / maxVal) * chartH);
-      const isPeak = m.month === report.busiest_month && val > 0;
-      const barX = chartX + i * barGap + 4;
-      const barY = chartY + chartH - barH;
-      roundRectPath(ctx, barX, barY, Math.max(8, barGap - 12), barH, 4);
-      ctx.fillStyle = isPeak ? '#FFFFFF' : 'rgba(255,255,255,0.22)';
-      ctx.fill();
-    }
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = `700 48px ${uiFont}`;
-    ctx.fillText(getMonthName(report.busiest_month, zh), bx + colW + 40, y3 + r4 - 74);
-    ctx.fillStyle = 'rgba(255,255,255,0.52)';
-    ctx.font = `400 24px ${uiFont}`;
-    ctx.fillText(zh ? '最忙碌月份' : 'Busiest month', bx + colW + 40, y3 + r4 - 34);
-  }
-
-  // --- CELL 11: ACTIONS A DAY (Col 2, Row 3) ---
-  drawCellSurface(bx + colW * 2, y3, colW, r4);
-  {
-    const cx = bx + colW * 2 + colW * 0.65;
-    const cy = y3 + 96;
-    ctx.beginPath();
-    ctx.arc(cx, cy, 62, 0, Math.PI * 2);
-    ctx.fillStyle = '#141419';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
-    ctx.lineWidth = 3;
-    ctx.stroke();
-    roundRectPath(ctx, cx - 22, cy - 78, 44, 14, 5);
-    ctx.fillStyle = '#25252E';
-    ctx.fill();
-    ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(255,255,255,0.75)';
-    ctx.font = `700 22px ${uiFont}`;
-    ctx.fillText(`${report.active_days}d`, cx, cy + 8);
-    ctx.textAlign = 'left';
-
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = `700 50px ${uiFont}`;
-    ctx.fillText(report.actions_per_day.toFixed(1), bx + colW * 2 + 40, y3 + r4 - 74);
-    ctx.fillStyle = 'rgba(255,255,255,0.52)';
-    ctx.font = `400 24px ${uiFont}`;
-    ctx.fillText(zh ? '日均执行' : 'Actions a day', bx + colW * 2 + 40, y3 + r4 - 34);
-  }
-
-  // --- CELL 12: ALIASES OR BEST STREAK (Col 3, Row 3) ---
-  drawCellSurface(bx + colW * 3, y3, colW, r4);
-  {
-    const showAliases = report.aliases_count > 0;
-    const valText = showAliases
-      ? formatNumber(report.aliases_count)
-      : `${report.longest_streak_days}d`;
-    const subText = showAliases
-      ? zh
-        ? '快捷别名'
-        : 'Aliases'
-      : zh
-        ? '最长连续活跃'
-        : 'Best streak';
-    // Stylized dark lanyard tag
-    const tx = bx + colW * 3 + colW * 0.56;
-    const ty = y3 + 52;
-    roundRectPath(ctx, tx - 44, ty, 88, 114, 14);
-    ctx.fillStyle = '#141419';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    roundRectPath(ctx, tx - 14, ty - 18, 28, 22, 6);
-    ctx.fillStyle = '#262630';
-    ctx.fill();
-
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = `700 50px ${uiFont}`;
-    ctx.fillText(valText, bx + colW * 3 + 40, y3 + r4 - 74);
-    ctx.fillStyle = 'rgba(255,255,255,0.52)';
-    ctx.font = `400 24px ${uiFont}`;
-    ctx.fillText(subText, bx + colW * 3 + 40, y3 + r4 - 34);
-  }
-
-  // --- CELL 13: ARCHETYPE / APP TRENDS (Col 4-5, Row 2-3) ---
-  {
-    const ax = bx + colW * 4;
-    const ay = y2;
-    const aw = colW * 2;
-    const ah = r3 + r4;
-    drawCellSurface(ax, ay, aw, ah, 'rgba(229, 57, 53, 0.08)');
-    const arch = deriveArchetype(report, zh);
-
-    // Sculptural `>_` emblem
-    const cx = ax + aw * 0.5;
-    const cy = ay + ah * 0.34;
-    ctx.save();
-    ctx.strokeStyle = 'rgba(244, 92, 86, 0.65)';
-    ctx.lineWidth = 22;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(cx - 108, cy - 64);
-    ctx.lineTo(cx - 28, cy);
-    ctx.lineTo(cx - 108, cy + 64);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(cx + 8, cy + 56);
-    ctx.lineTo(cx + 112, cy + 56);
-    ctx.stroke();
-
-    ctx.strokeStyle = '#1E1E26';
-    ctx.lineWidth = 16;
-    ctx.beginPath();
-    ctx.moveTo(cx - 108, cy - 64);
-    ctx.lineTo(cx - 28, cy);
-    ctx.lineTo(cx - 108, cy + 64);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(cx + 8, cy + 56);
-    ctx.lineTo(cx + 112, cy + 56);
-    ctx.stroke();
-    ctx.restore();
-
-    ctx.fillStyle = 'rgba(255,255,255,0.46)';
-    ctx.font = `600 20px ${uiFont}`;
-    ctx.fillText(arch.eyebrow, ax + 44, ay + ah - 170);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = `700 50px ${uiFont}`;
-    ctx.fillText(arch.title, ax + 44, ay + ah - 112);
-
-    // Word-wrap description into 2-3 crisp lines
-    ctx.fillStyle = 'rgba(255,255,255,0.56)';
-    ctx.font = `400 23px ${uiFont}`;
-    const maxLineW = aw - 88;
-    const tokens = zh ? Array.from(arch.description) : arch.description.split(' ');
-    const lines: string[] = [];
-    let cur = '';
-    for (const tok of tokens) {
-      const next = cur ? (zh ? cur + tok : `${cur} ${tok}`) : tok;
-      if (ctx.measureText(next).width > maxLineW && cur) {
-        lines.push(cur);
-        cur = tok;
-      } else {
-        cur = next;
-      }
-    }
-    if (cur) lines.push(cur);
-    lines.slice(0, 3).forEach((line, i) => {
-      ctx.fillText(line, ax + 44, ay + ah - 70 + i * 32);
-    });
-  }
-
-  // 3. Crisp 1px hairlines separating bento cells
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)';
-  ctx.lineWidth = 2;
-  const line = (x1: number, ly1: number, x2: number, ly2: number) => {
-    ctx.beginPath();
-    ctx.moveTo(x1, ly1);
-    ctx.lineTo(x2, ly2);
-    ctx.stroke();
-  };
-  // Vertical dividers
-  line(bx + colW, y3, bx + colW, by + bh);
-  line(bx + colW * 2, y0, bx + colW * 2, by + bh);
-  line(bx + colW * 3, y0, bx + colW * 3, y1);
-  line(bx + colW * 3, y3, bx + colW * 3, by + bh);
-  line(bx + colW * 4, y0, bx + colW * 4, by + bh);
-  line(bx + colW * 5, y0, bx + colW * 5, y1);
-  // Horizontal dividers
-  line(bx + colW * 2, y1, bx + bw, y1);
-  line(bx, y2, bx + colW * 2, y2);
-  line(bx + colW * 4, y2, bx + bw, y2);
-  line(bx, y3, bx + colW * 4, y3);
-
+  ctx.fillStyle = 'rgba(255,255,255,0.34)';
+  ctx.font = `500 14px ${MONO_FONT}`;
+  ctx.fillText("AT ONE'S BECK AND CALL", spX, footY + 60);
   ctx.restore();
 
-  // Outer bento board rim highlight
-  roundRectPath(ctx, bx, by, bw, bh, 28);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  // Vertical hairline separating spine and stage
+  ctx.strokeStyle = HAIRLINE;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(stageX, by);
+  ctx.lineTo(stageX, by + bh);
+  ctx.stroke();
+
+  // === RIGHT STAGE — 3 TIERS ===
+  const tier1H = Math.round(bh * 0.38);
+  const tier2H = Math.round(bh * 0.39);
+  const tier3H = bh - tier1H - tier2H;
+
+  const t1Y = by;
+  const t2Y = by + tier1H;
+  const t3Y = t2Y + tier2H;
+
+  // Horizontal hairlines between tiers
+  ctx.strokeStyle = HAIRLINE;
+  ctx.lineWidth = 1.5;
+  for (const y of [t2Y, t3Y]) {
+    ctx.beginPath();
+    ctx.moveTo(stageX, y);
+    ctx.lineTo(bx + bw, y);
+    ctx.stroke();
+  }
+
+  // --- TIER 1: Top Application Spotlight (Left 48%) + Most Launched (Right 52%) ---
+  const t1Split = stageX + Math.round(stageW * 0.46);
+  ctx.beginPath();
+  ctx.moveTo(t1Split, t1Y);
+  ctx.lineTo(t1Split, t2Y);
+  ctx.stroke();
+
+  // Preload top 5 app icons
+  const topApps = report.top_apps.slice(0, 5);
+  const loadedIcons = await Promise.all(
+    topApps.map((app) => (app.icon_data_uri ? loadImage(app.icon_data_uri) : Promise.resolve(null))),
+  );
+
+  // T1 Left: #1 App Spotlight
+  const p = 44;
+  const topApp = topApps[0];
+  const topShare = topApp
+    ? Math.min(100, Math.round((topApp.count / Math.max(1, report.apps_launched)) * 100))
+    : 0;
+
+  // Subtle ambient coral glow behind spotlight
+  const spotGlow = ctx.createRadialGradient(
+    stageX + 120,
+    t1Y + tier1H * 0.62,
+    10,
+    stageX + 120,
+    t1Y + tier1H * 0.62,
+    240,
+  );
+  spotGlow.addColorStop(0, 'rgba(250, 74, 82, 0.14)');
+  spotGlow.addColorStop(1, 'rgba(10, 10, 14, 0)');
+  ctx.fillStyle = spotGlow;
+  ctx.fillRect(stageX, t1Y, t1Split - stageX, tier1H);
+
+  ctx.fillStyle = '#8C8C9B';
+  ctx.font = `500 16px ${MONO_FONT}`;
+  ctx.textBaseline = 'top';
+  ctx.fillText(zh ? '年度最常启动' : 'TOP APPLICATION', stageX + p, t1Y + 34);
+
+  if (topApp) {
+    const chipText = `#1 · ${topShare}%`;
+    ctx.font = `500 16px ${MONO_FONT}`;
+    const cw = ctx.measureText(chipText).width + 22;
+    roundRectPath(ctx, t1Split - p - cw, t1Y + 28, cw, 28, 14);
+    ctx.fillStyle = 'rgba(250, 74, 82, 0.16)';
+    ctx.fill();
+    ctx.fillStyle = '#FF7E84';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(chipText, t1Split - p - cw / 2, t1Y + 42);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+  }
+
+  // App Plinth
+  const plinthSize = 124;
+  const plinthX = stageX + p;
+  const plinthY = t1Y + Math.round((tier1H - plinthSize) * 0.62);
+  roundRectPath(ctx, plinthX, plinthY, plinthSize, plinthSize, 26);
+  ctx.fillStyle = 'rgba(255,255,255,0.04)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  if (loadedIcons[0]) {
+    ctx.save();
+    roundRectPath(ctx, plinthX + 12, plinthY + 12, plinthSize - 24, plinthSize - 24, 20);
+    ctx.clip();
+    ctx.drawImage(loadedIcons[0], plinthX + 12, plinthY + 12, plinthSize - 24, plinthSize - 24);
+    ctx.restore();
+  } else {
+    ctx.fillStyle = '#E8E8F0';
+    ctx.font = `600 50px ${UI_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      (topApp?.title ?? 'B').slice(0, 1).toUpperCase(),
+      plinthX + plinthSize / 2,
+      plinthY + plinthSize / 2,
+    );
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+  }
+
+  const metaX = plinthX + plinthSize + 28;
+  const metaMaxW = t1Split - p - metaX;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `600 38px ${UI_FONT}`;
+  drawTruncatedText(ctx, topApp?.title ?? (zh ? '暂无记录' : 'No launches yet'), metaX, plinthY + 24, metaMaxW);
+
+  ctx.fillStyle = '#9C9CAA';
+  ctx.font = `400 22px ${UI_FONT}`;
+  const topCountText = topApp
+    ? zh
+      ? `${formatNumber(topApp.count)} 次启动`
+      : `${formatNumber(topApp.count)} launches`
+    : zh
+      ? '等待首次启动'
+      : 'Waiting for data';
+  ctx.fillText(topCountText, metaX, plinthY + 76);
+
+  // T1 Right: Runners-up #2-#5
+  const rX = t1Split + p;
+  const rW = bx + bw - p - rX;
+  ctx.fillStyle = '#8C8C9B';
+  ctx.font = `500 16px ${MONO_FONT}`;
+  ctx.fillText(zh ? '高频应用榜' : 'MOST LAUNCHED', rX, t1Y + 34);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#757584';
+  ctx.fillText(zh ? `共 ${report.unique_apps_used} 款` : `${report.unique_apps_used} UNIQUE`, rX + rW, t1Y + 34);
+  ctx.textAlign = 'left';
+
+  const runners = topApps.slice(1, 5);
+  const maxRunner = Math.max(1, ...runners.map((r) => r.count));
+  const rowStartY = t1Y + 86;
+  const rowStep = 66;
+  runners.forEach((app, idx) => {
+    const ry = rowStartY + idx * rowStep;
+    const midY = ry + 20;
+
+    ctx.fillStyle = '#6C6C7A';
+    ctx.font = `500 17px ${MONO_FONT}`;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`0${idx + 2}`, rX, midY);
+
+    const ic = loadedIcons[idx + 1];
+    const icX = rX + 38;
+    if (ic) {
+      ctx.save();
+      roundRectPath(ctx, icX, midY - 16, 32, 32, 7);
+      ctx.clip();
+      ctx.drawImage(ic, icX, midY - 16, 32, 32);
+      ctx.restore();
+    } else {
+      roundRectPath(ctx, icX, midY - 16, 32, 32, 7);
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fill();
+      ctx.fillStyle = '#D4D4DE';
+      ctx.font = `600 15px ${UI_FONT}`;
+      ctx.textAlign = 'center';
+      ctx.fillText(app.title.slice(0, 1).toUpperCase(), icX + 16, midY);
+      ctx.textAlign = 'left';
+    }
+
+    ctx.fillStyle = '#EAEAF2';
+    ctx.font = `500 22px ${UI_FONT}`;
+    drawTruncatedText(ctx, app.title, icX + 46, midY, 210);
+
+    // Proportional hairline bar
+    const barX = rX + rW - 220;
+    const barW = 140;
+    const barH = 6;
+    roundRectPath(ctx, barX, midY - barH / 2, barW, barH, 3);
+    ctx.fillStyle = 'rgba(255,255,255,0.08)';
+    ctx.fill();
+    const fillW = Math.max(8, Math.round((app.count / maxRunner) * barW));
+    roundRectPath(ctx, barX, midY - barH / 2, fillW, barH, 3);
+    ctx.fillStyle = idx === 0 ? CORAL : 'rgba(255,255,255,0.44)';
+    ctx.fill();
+
+    ctx.fillStyle = '#A8A8B6';
+    ctx.font = `500 18px ${MONO_FONT}`;
+    ctx.textAlign = 'right';
+    ctx.fillText(formatNumber(app.count), rX + rW, midY);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+  });
+
+  // --- TIER 2: 24h Circadian Rhythm (Left 58%) + 7d Weekly Pulse (Right 42%) ---
+  const t2Split = stageX + Math.round(stageW * 0.58);
+  ctx.strokeStyle = HAIRLINE;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(t2Split, t2Y);
+  ctx.lineTo(t2Split, t3Y);
+  ctx.stroke();
+
+  // T2 Left: 24h Circadian
+  const cX = stageX + p;
+  const cW = t2Split - p - cX;
+  ctx.fillStyle = '#8C8C9B';
+  ctx.font = `500 16px ${MONO_FONT}`;
+  ctx.fillText(zh ? '24 小时活跃节律' : 'CIRCADIAN RHYTHM', cX, t2Y + 34);
+
+  const peakHText = formatHour12(report.peak_hour, zh);
+  const peakLabel = zh ? `峰值 ${peakHText}` : `PEAK ${peakHText.toUpperCase()}`;
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#F2F2F7';
+  ctx.fillText(peakLabel, cX + cW, t2Y + 34);
+  const plW = ctx.measureText(peakLabel).width;
+  ctx.beginPath();
+  ctx.arc(cX + cW - plW - 14, t2Y + 42, 4.5, 0, Math.PI * 2);
+  ctx.fillStyle = CORAL;
+  ctx.fill();
+  ctx.textAlign = 'left';
+
+  const hourly = Array.from({ length: 24 }, (_, h) => report.hourly_distribution[h] ?? 0);
+  const maxHour = Math.max(1, ...hourly);
+  const chartTop = t2Y + 94;
+  const chartH = tier2H - 172;
+  const colGap = 10;
+  const colW = (cW - colGap * 23) / 24;
+
+  // Baseline guide
+  ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cX, chartTop + chartH);
+  ctx.lineTo(cX + cW, chartTop + chartH);
+  ctx.stroke();
+
+  hourly.forEach((cnt, h) => {
+    const isPeak = h === report.peak_hour && cnt > 0;
+    const bhBar = cnt === 0 ? 6 : Math.max(18, Math.round((cnt / maxHour) * chartH));
+    const bxBar = cX + h * (colW + colGap);
+    const byBar = chartTop + chartH - bhBar;
+
+    if (isPeak) {
+      ctx.save();
+      ctx.shadowColor = 'rgba(250, 74, 82, 0.55)';
+      ctx.shadowBlur = 18;
+      roundRectPath(ctx, bxBar, byBar, colW, bhBar, 4);
+      ctx.fillStyle = CORAL;
+      ctx.fill();
+      ctx.restore();
+    } else {
+      roundRectPath(ctx, bxBar, byBar, colW, bhBar, 4);
+      ctx.fillStyle = cnt === 0 ? 'rgba(255,255,255,0.08)' : `rgba(255,255,255,${(0.18 + (cnt / maxHour) * 0.42).toFixed(2)})`;
+      ctx.fill();
+    }
+  });
+
+  // Axis ticks
+  const axisY = chartTop + chartH + 18;
+  ctx.fillStyle = '#6E6E7C';
+  ctx.font = `500 15px ${MONO_FONT}`;
+  const ticks: Array<[number, string]> = [
+    [0, '00'],
+    [6, '06'],
+    [12, '12'],
+    [18, '18'],
+    [23, '23'],
+  ];
+  ticks.forEach(([idx, lbl]) => {
+    const tx = cX + idx * (colW + colGap) + colW / 2;
+    ctx.textAlign = idx === 0 ? 'left' : idx === 23 ? 'right' : 'center';
+    ctx.fillText(lbl, idx === 0 ? cX : idx === 23 ? cX + cW : tx, axisY);
+  });
+  ctx.textAlign = 'left';
+
+  // T2 Right: 7d Weekly Pulse + 12m strip
+  const wX = t2Split + p;
+  const wW = bx + bw - p - wX;
+  ctx.fillStyle = '#8C8C9B';
+  ctx.font = `500 16px ${MONO_FONT}`;
+  ctx.fillText(zh ? '每周节奏' : 'WEEKLY PULSE', wX, t2Y + 34);
+
+  const busDay = zh ? getWeekdayName(report.busiest_weekday, true) : getWeekdayName(report.busiest_weekday, false).toUpperCase();
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#F2F2F7';
+  ctx.fillText(busDay, wX + wW, t2Y + 34);
+  const bdW = ctx.measureText(busDay).width;
+  ctx.beginPath();
+  ctx.arc(wX + wW - bdW - 14, t2Y + 42, 4.5, 0, Math.PI * 2);
+  ctx.fillStyle = CORAL;
+  ctx.fill();
+  ctx.textAlign = 'left';
+
+  const weekly = Array.from({ length: 7 }, (_, d) => report.weekday_distribution[d] ?? 0);
+  const maxWeek = Math.max(1, ...weekly);
+  const wChartTop = t2Y + 94;
+  const wChartH = tier2H - 224;
+  const wColSlot = wW / 7;
+  const wBarW = 24;
+  const dayLabels = zh ? WEEKDAY_SHORT_ZH : WEEKDAY_SHORT_EN;
+
+  weekly.forEach((cnt, idx) => {
+    const isPeak = idx === report.busiest_weekday && cnt > 0;
+    const hBar = cnt === 0 ? 8 : Math.max(20, Math.round((cnt / maxWeek) * wChartH));
+    const cxCol = wX + idx * wColSlot + wColSlot / 2;
+    const xBar = cxCol - wBarW / 2;
+    const yBar = wChartTop + wChartH - hBar;
+
+    // Track
+    roundRectPath(ctx, xBar, wChartTop, wBarW, wChartH, 5);
+    ctx.fillStyle = 'rgba(255,255,255,0.035)';
+    ctx.fill();
+
+    // Bar
+    ctx.save();
+    if (isPeak) {
+      ctx.shadowColor = 'rgba(250, 74, 82, 0.5)';
+      ctx.shadowBlur = 16;
+    }
+    roundRectPath(ctx, xBar, yBar, wBarW, hBar, 5);
+    ctx.fillStyle = isPeak
+      ? CORAL
+      : cnt === 0
+        ? 'rgba(255,255,255,0.08)'
+        : `rgba(255,255,255,${(0.18 + (cnt / maxWeek) * 0.36).toFixed(2)})`;
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = isPeak ? '#FFFFFF' : '#7A7A88';
+    ctx.font = `${isPeak ? 600 : 500} 16px ${MONO_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.fillText(dayLabels[idx], cxCol, wChartTop + wChartH + 14);
+  });
+  ctx.textAlign = 'left';
+
+  // 12-month micro pulse strip
+  const mStripY = t3Y - 48;
+  ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(wX, mStripY - 14);
+  ctx.lineTo(wX + wW, mStripY - 14);
+  ctx.stroke();
+
+  const busMonth = getMonthName(report.busiest_month, zh);
+  ctx.fillStyle = '#8C8C9B';
+  ctx.font = `500 14px ${MONO_FONT}`;
+  ctx.fillText(
+    zh ? `最忙月份 · ${busMonth}` : `PEAK MONTH · ${busMonth.toUpperCase()}`,
+    wX,
+    mStripY,
+  );
+
+  const byMonth = new Map<number, number>();
+  for (const m of report.monthly_activity) {
+    if (m.month >= 1 && m.month <= 12) {
+      byMonth.set(m.month, (byMonth.get(m.month) ?? 0) + m.wakes + m.actions);
+    }
+  }
+  const mCounts = Array.from({ length: 12 }, (_, i) => byMonth.get(i + 1) ?? 0);
+  const maxMonth = Math.max(1, ...mCounts);
+  const dotSize = 8;
+  const dotGap = 6;
+  const dotsTotalW = 12 * dotSize + 11 * dotGap;
+  const dotsStartX = wX + wW - dotsTotalW;
+  mCounts.forEach((cnt, i) => {
+    const isPeak = i + 1 === report.busiest_month && cnt > 0;
+    const dx = dotsStartX + i * (dotSize + dotGap);
+    ctx.beginPath();
+    ctx.arc(dx + dotSize / 2, mStripY + 7, isPeak ? 4.5 : 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = isPeak
+      ? CORAL
+      : cnt > 0
+        ? `rgba(255,255,255,${(0.24 + (cnt / maxMonth) * 0.55).toFixed(2)})`
+        : 'rgba(255,255,255,0.12)';
+    ctx.fill();
+  });
+
+  // --- TIER 3: 4-Column Precision Telemetry Ledger ---
+  const colCount = 4;
+  const ledgerColW = stageW / colCount;
+  const paceVal =
+    report.actions_per_day >= 100
+      ? String(Math.round(report.actions_per_day))
+      : report.actions_per_day >= 10
+        ? report.actions_per_day.toFixed(1).replace(/\.0$/, '')
+        : report.actions_per_day.toFixed(1);
+
+  const ledgerItems = [
+    {
+      label: zh ? '命令执行' : 'COMMANDS',
+      value: formatNumber(report.commands_run),
+      sub: zh ? `${report.aliases_count} 个快捷键别名` : `${report.aliases_count} aliases`,
+    },
+    {
+      label: zh ? '应用启动' : 'LAUNCHES',
+      value: formatNumber(report.apps_launched),
+      sub: zh ? `${report.unique_apps_used} 款不同应用` : `${report.unique_apps_used} unique apps`,
+    },
+    {
+      label: zh ? '日均操作' : 'DAILY PACE',
+      value: paceVal,
+      sub: zh ? `${report.active_days} 个活跃日` : `${report.active_days} active days`,
+    },
+    {
+      label: zh ? '最长连续' : 'BEST STREAK',
+      value: `${report.longest_streak_days}${zh ? '天' : 'd'}`,
+      sub:
+        report.current_streak_days > 0
+          ? zh
+            ? `当前连续 ${report.current_streak_days} 天`
+            : `${report.current_streak_days}d current`
+          : zh
+            ? '最长使用纪录'
+            : 'longest run',
+    },
+  ];
+
+  ledgerItems.forEach((item, idx) => {
+    const lx = stageX + idx * ledgerColW;
+    if (idx > 0) {
+      ctx.strokeStyle = HAIRLINE;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(lx, t3Y);
+      ctx.lineTo(lx, by + bh);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = '#8C8C9B';
+    ctx.font = `500 15px ${MONO_FONT}`;
+    ctx.fillText(item.label, lx + 38, t3Y + 36);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `600 56px ${UI_FONT}`;
+    ctx.fillText(item.value, lx + 38, t3Y + 72);
+
+    ctx.fillStyle = '#8C8C9A';
+    ctx.font = `400 19px ${UI_FONT}`;
+    ctx.fillText(item.sub, lx + 38, t3Y + 148);
+  });
+
+  // Restore monolith clip & draw crisp 1.5px inner rim highlight
+  ctx.restore();
+  roundRectPath(ctx, bx, by, bw, bh, radius);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.13)';
   ctx.lineWidth = 2;
   ctx.stroke();
 
