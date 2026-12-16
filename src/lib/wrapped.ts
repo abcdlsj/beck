@@ -125,6 +125,15 @@ export function formatFirstUsedDate(iso: string | null, zh: boolean): string {
   return `${mon} ${d}, ${y}`;
 }
 
+export function formatShortMonthDay(iso: string, zh: boolean): string {
+  const parts = iso.split('-').map((p) => Number(p));
+  if (parts.length !== 3 || parts.some((p) => Number.isNaN(p))) return iso;
+  const [, m, d] = parts;
+  if (zh) return `${m}/${String(d).padStart(2, '0')}`;
+  const mon = MONTHS_SHORT_EN[Math.max(0, Math.min(11, m - 1))];
+  return `${mon} ${d}`;
+}
+
 export function formatTimeSavedShort(secs: number, zh: boolean): string {
   if (secs < 60) return zh ? `${secs} 秒` : `${secs}s`;
   if (secs < 3600) {
@@ -564,10 +573,46 @@ export async function renderWrappedPosterPng(
     : `${formatNumber(report.total_actions)} actions  ·  ${timeSaved} saved`;
   ctx.fillStyle = '#A8A8B6';
   ctx.font = `400 22px ${UI_FONT}`;
-  ctx.fillText(subText, spX, heroY + 162);
+  ctx.fillText(subText, spX, heroY + 158);
+
+  // Summon Flow Strip (topWakeSource -> topApp)
+  const wakeSrc = report.top_wake_sources?.[0];
+  const destApp = report.top_apps[0];
+  if (wakeSrc && destApp) {
+    const flowY = heroY + 214;
+    roundRectPath(ctx, spX, flowY, spInnerW, 44, 9);
+    ctx.fillStyle = 'rgba(255,255,255,0.035)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.09)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.textBaseline = 'middle';
+    const midFY = flowY + 22;
+    ctx.fillStyle = '#7C7C8C';
+    ctx.font = `500 14px ${MONO_FONT}`;
+    const tagTxt = zh ? '跃迁' : 'FLOW';
+    ctx.fillText(tagTxt, spX + 16, midFY);
+    const afterTagX = spX + 16 + ctx.measureText(tagTxt).width + 14;
+
+    ctx.fillStyle = '#C8C8D4';
+    ctx.font = `500 18px ${UI_FONT}`;
+    const srcTxt = wakeSrc.title;
+    ctx.fillText(srcTxt, afterTagX, midFY);
+    const arrowX = afterTagX + ctx.measureText(srcTxt).width + 12;
+
+    ctx.fillStyle = CORAL;
+    ctx.font = `600 18px ${UI_FONT}`;
+    ctx.fillText('→', arrowX, midFY);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `600 18px ${UI_FONT}`;
+    drawTruncatedText(ctx, destApp.title, arrowX + 28, midFY, spX + spInnerW - (arrowX + 40));
+    ctx.textBaseline = 'top';
+  }
 
   // Archetype section
-  const archY = by + 516;
+  const archY = by + 532;
   ctx.fillStyle = CORAL;
   ctx.fillRect(spX, archY, 44, 3);
 
@@ -688,10 +733,10 @@ export async function renderWrappedPosterPng(
   }
 
   // App Plinth
-  const plinthSize = 124;
+  const plinthSize = 112;
   const plinthX = stageX + p;
-  const plinthY = t1Y + Math.round((tier1H - plinthSize) * 0.62);
-  roundRectPath(ctx, plinthX, plinthY, plinthSize, plinthSize, 26);
+  const plinthY = t1Y + 86;
+  roundRectPath(ctx, plinthX, plinthY, plinthSize, plinthSize, 24);
   ctx.fillStyle = 'rgba(255,255,255,0.04)';
   ctx.fill();
   ctx.strokeStyle = 'rgba(255,255,255,0.12)';
@@ -700,13 +745,13 @@ export async function renderWrappedPosterPng(
 
   if (loadedIcons[0]) {
     ctx.save();
-    roundRectPath(ctx, plinthX + 12, plinthY + 12, plinthSize - 24, plinthSize - 24, 20);
+    roundRectPath(ctx, plinthX + 11, plinthY + 11, plinthSize - 22, plinthSize - 22, 18);
     ctx.clip();
-    ctx.drawImage(loadedIcons[0], plinthX + 12, plinthY + 12, plinthSize - 24, plinthSize - 24);
+    ctx.drawImage(loadedIcons[0], plinthX + 11, plinthY + 11, plinthSize - 22, plinthSize - 22);
     ctx.restore();
   } else {
     ctx.fillStyle = '#E8E8F0';
-    ctx.font = `600 50px ${UI_FONT}`;
+    ctx.font = `600 46px ${UI_FONT}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(
@@ -718,14 +763,14 @@ export async function renderWrappedPosterPng(
     ctx.textBaseline = 'top';
   }
 
-  const metaX = plinthX + plinthSize + 28;
+  const metaX = plinthX + plinthSize + 26;
   const metaMaxW = t1Split - p - metaX;
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = `600 38px ${UI_FONT}`;
-  drawTruncatedText(ctx, topApp?.title ?? (zh ? '暂无记录' : 'No launches yet'), metaX, plinthY + 24, metaMaxW);
+  ctx.font = `600 36px ${UI_FONT}`;
+  drawTruncatedText(ctx, topApp?.title ?? (zh ? '暂无记录' : 'No launches yet'), metaX, plinthY + 18, metaMaxW);
 
   ctx.fillStyle = '#9C9CAA';
-  ctx.font = `400 22px ${UI_FONT}`;
+  ctx.font = `400 21px ${UI_FONT}`;
   const topCountText = topApp
     ? zh
       ? `${formatNumber(topApp.count)} 次启动`
@@ -733,7 +778,52 @@ export async function renderWrappedPosterPng(
     : zh
       ? '等待首次启动'
       : 'Waiting for data';
-  ctx.fillText(topCountText, metaX, plinthY + 76);
+  ctx.fillText(topCountText, metaX, plinthY + 66);
+
+  // Top Shortcuts micro-strip inside T1 Left
+  const topShortcuts = (report.top_shortcuts ?? []).slice(0, 3);
+  if (topShortcuts.length > 0) {
+    const scLineY = t2Y - 72;
+    ctx.strokeStyle = 'rgba(255,255,255,0.065)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(stageX + p, scLineY);
+    ctx.lineTo(t1Split - p, scLineY);
+    ctx.stroke();
+
+    const scMidY = scLineY + 34;
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#767684';
+    ctx.font = `500 14px ${MONO_FONT}`;
+    const kLbl = zh ? '常用键' : 'KEYS';
+    ctx.fillText(kLbl, stageX + p, scMidY);
+
+    let curX = stageX + p + ctx.measureText(kLbl).width + 18;
+    const KBD_FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif';
+    for (const sc of topShortcuts) {
+      ctx.font = `500 16px ${KBD_FONT}`;
+      const kw = ctx.measureText(sc.id).width + 18;
+      if (curX + kw + 64 > t1Split - p) break;
+      roundRectPath(ctx, curX, scMidY - 15, kw, 30, 6);
+      ctx.fillStyle = 'rgba(255,255,255,0.07)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#F2F2F7';
+      ctx.textAlign = 'center';
+      ctx.fillText(sc.id, curX + kw / 2, scMidY);
+      ctx.textAlign = 'left';
+
+      ctx.fillStyle = '#9C9CAA';
+      ctx.font = `500 16px ${MONO_FONT}`;
+      const cntTxt = formatNumber(sc.count);
+      ctx.fillText(cntTxt, curX + kw + 8, scMidY);
+      curX += kw + 8 + ctx.measureText(cntTxt).width + 20;
+    }
+    ctx.textBaseline = 'top';
+  }
 
   // T1 Right: Runners-up #2-#5
   const rX = t1Split + p;
@@ -828,6 +918,14 @@ export async function renderWrappedPosterPng(
   ctx.arc(cX + cW - plW - 14, t2Y + 42, 4.5, 0, Math.PI * 2);
   ctx.fillStyle = CORAL;
   ctx.fill();
+
+  const lateNight = report.late_night_events ?? 0;
+  if (lateNight > 0) {
+    const nightTxt = zh ? `深夜 ${formatNumber(lateNight)}` : `${formatNumber(lateNight)} LATE-NIGHT`;
+    ctx.fillStyle = '#7E7E8E';
+    ctx.font = `500 15px ${MONO_FONT}`;
+    ctx.fillText(nightTxt, cX + cW - plW - 34, t2Y + 35);
+  }
   ctx.textAlign = 'left';
 
   const hourly = Array.from({ length: 24 }, (_, h) => report.hourly_distribution[h] ?? 0);
@@ -954,13 +1052,17 @@ export async function renderWrappedPosterPng(
   ctx.stroke();
 
   const busMonth = getMonthName(report.busiest_month, zh);
+  const peakDayCaption =
+    report.peak_day_date && (report.peak_day_count ?? 0) > 0
+      ? zh
+        ? `巅峰 · ${formatShortMonthDay(report.peak_day_date, true)} (${formatNumber(report.peak_day_count!)})`
+        : `BEST · ${formatShortMonthDay(report.peak_day_date, false).toUpperCase()} (${formatNumber(report.peak_day_count!)})`
+      : zh
+        ? `最忙月份 · ${busMonth}`
+        : `PEAK MONTH · ${busMonth.toUpperCase()}`;
   ctx.fillStyle = '#8C8C9B';
   ctx.font = `500 14px ${MONO_FONT}`;
-  ctx.fillText(
-    zh ? `最忙月份 · ${busMonth}` : `PEAK MONTH · ${busMonth.toUpperCase()}`,
-    wX,
-    mStripY,
-  );
+  ctx.fillText(peakDayCaption, wX, mStripY);
 
   const byMonth = new Map<number, number>();
   for (const m of report.monthly_activity) {
@@ -997,21 +1099,31 @@ export async function renderWrappedPosterPng(
         ? report.actions_per_day.toFixed(1).replace(/\.0$/, '')
         : report.actions_per_day.toFixed(1);
 
+  const avgKeys = (report.avg_query_len ?? 0).toFixed(1).replace(/\.0$/, '');
+  const instantPct = Math.round(report.instant_action_pct ?? 0);
+  const clipCount = report.clipboard_actions ?? 0;
+  const killCount = report.processes_killed ?? 0;
+  const uninstCount = report.apps_uninstalled ?? 0;
+
   const ledgerItems = [
     {
-      label: zh ? '命令执行' : 'COMMANDS',
-      value: formatNumber(report.commands_run),
-      sub: zh ? `${report.aliases_count} 个快捷键别名` : `${report.aliases_count} aliases`,
+      label: zh ? '平均输入' : 'KEYSTROKES',
+      value: `${avgKeys}${zh ? '字' : 'ch'}`,
+      sub: zh ? `${instantPct}% 零输入直达` : `${instantPct}% instant hit`,
     },
     {
-      label: zh ? '应用启动' : 'LAUNCHES',
-      value: formatNumber(report.apps_launched),
-      sub: zh ? `${report.unique_apps_used} 款不同应用` : `${report.unique_apps_used} unique apps`,
+      label: zh ? '效率工具箱' : 'TOOLKIT',
+      value: `${formatNumber(clipCount)}${zh ? '剪贴' : ' clips'}`,
+      sub: zh
+        ? `${killCount} 杀进程 · ${uninstCount} 卸载`
+        : `${killCount} kills · ${uninstCount} uninstalls`,
     },
     {
       label: zh ? '日均操作' : 'DAILY PACE',
       value: paceVal,
-      sub: zh ? `${report.active_days} 个活跃日` : `${report.active_days} active days`,
+      sub: zh
+        ? `${report.active_days} 活跃日 · ${formatNumber(report.apps_launched)} 启动`
+        : `${report.active_days}d active · ${formatNumber(report.apps_launched)} apps`,
     },
     {
       label: zh ? '最长连续' : 'BEST STREAK',

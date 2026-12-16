@@ -116,6 +116,8 @@ export const api = {
     invoke<string>('setup_sync_passphrase', { passphrase }),
   triggerSyncNow: () => invoke<string>('trigger_sync_now'),
   getUsageStats: (year: number | null) => invoke<UsageStatsReport>('get_usage_stats', { year }),
+  recordShortcut: (key: string, label: string) =>
+    invoke<void>('record_shortcut', { key, label }).catch(() => {}),
   exportUsageStats: (year: number | null) => invoke<string>('export_usage_stats', { year }),
   exportWrappedPng: (year: number | null, pngBase64: string) =>
     invoke<string>('export_wrapped_png', { year, pngBase64 }),

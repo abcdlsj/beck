@@ -180,6 +180,16 @@ export interface UsageStatsReport {
   top_apps: RankedStat[];
   top_items: RankedStat[];
   top_aliases: RankedStat[];
+  top_wake_sources?: RankedStat[];
+  top_shortcuts?: RankedStat[];
+  avg_query_len?: number;
+  instant_action_pct?: number;
+  late_night_events?: number;
+  peak_day_date?: string | null;
+  peak_day_count?: number;
+  clipboard_actions?: number;
+  processes_killed?: number;
+  apps_uninstalled?: number;
   estimated_time_saved_secs: number;
 }
 

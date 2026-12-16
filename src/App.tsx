@@ -1190,6 +1190,7 @@ export default function App() {
     // ⌘, toggles inline Settings view directly
     if (e.metaKey && e.key === ',') {
       e.preventDefault();
+      void api.recordShortcut('⌘,', 'Settings');
       if (mode() === 'settings') {
         exitSubViewToRoot();
       } else {
@@ -1201,6 +1202,7 @@ export default function App() {
     // ⌘K toggles bottom-right secondary action popover
     if (e.metaKey && e.key.toLowerCase() === 'k') {
       e.preventDefault();
+      void api.recordShortcut('⌘K', 'Actions');
       if (popoverOpen()) {
         setPopoverOpen(false);
         queueMicrotask(() => headerInputEl?.focus());
@@ -1223,6 +1225,7 @@ export default function App() {
       e.preventDefault();
       const target = Number(e.key) - 1;
       if (target < totalRootCount()) {
+        void api.recordShortcut(`⌘${e.key}`, 'Quick Launch');
         void executeRootAt(target, false);
       }
       return;
@@ -1277,6 +1280,7 @@ export default function App() {
       const sel = selectedRootItem();
       if (e.metaKey && e.key === 'Backspace' && sel?.kind === 'app') {
         e.preventDefault();
+        void api.recordShortcut('⌘⌫', 'Uninstall');
         void openUninstallView(sel.id);
         return;
       }

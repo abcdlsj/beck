@@ -159,6 +159,26 @@ pub struct UsageStatsReport {
     pub top_apps: Vec<RankedStat>,
     pub top_items: Vec<RankedStat>,
     pub top_aliases: Vec<RankedStat>,
+    #[serde(default)]
+    pub top_wake_sources: Vec<RankedStat>,
+    #[serde(default)]
+    pub top_shortcuts: Vec<RankedStat>,
+    #[serde(default)]
+    pub avg_query_len: f64,
+    #[serde(default)]
+    pub instant_action_pct: f64,
+    #[serde(default)]
+    pub late_night_events: u64,
+    #[serde(default)]
+    pub peak_day_date: Option<String>,
+    #[serde(default)]
+    pub peak_day_count: u64,
+    #[serde(default)]
+    pub clipboard_actions: u64,
+    #[serde(default)]
+    pub processes_killed: u64,
+    #[serde(default)]
+    pub apps_uninstalled: u64,
     pub estimated_time_saved_secs: u64,
 }
 
@@ -646,7 +666,7 @@ impl StateDb {
 
         let total_actions: u64 = conn.query_row(
             "SELECT COUNT(*) FROM usage_events
-             WHERE (?1 = 1 OR year = ?2) AND event_type != 'wake'",
+             WHERE (?1 = 1 OR year = ?2) AND event_type NOT IN ('wake', 'shortcut')",
             params![all_years as i32, year_filter],
             |r| r.get::<_, i64>(0),
         )? as u64;
@@ -660,7 +680,7 @@ impl StateDb {
 
         let commands_run: u64 = conn.query_row(
             "SELECT COUNT(*) FROM usage_events
-             WHERE (?1 = 1 OR year = ?2) AND event_type NOT IN ('wake', 'launch_app')",
+             WHERE (?1 = 1 OR year = ?2) AND event_type NOT IN ('wake', 'launch_app', 'shortcut')",
             params![all_years as i32, year_filter],
             |r| r.get::<_, i64>(0),
         )? as u64;
@@ -683,7 +703,7 @@ impl StateDb {
         {
             let mut stmt = conn.prepare(
                 "SELECT local_date, COUNT(*) FROM usage_events
-                 WHERE (?1 = 1 OR year = ?2)
+                 WHERE (?1 = 1 OR year = ?2) AND event_type != 'shortcut'
                  GROUP BY local_date
                  ORDER BY local_date ASC",
             )?;
@@ -736,7 +756,7 @@ impl StateDb {
         {
             let mut stmt = conn.prepare(
                 "SELECT hour, COUNT(*) FROM usage_events
-                 WHERE (?1 = 1 OR year = ?2)
+                 WHERE (?1 = 1 OR year = ?2) AND event_type != 'shortcut'
                  GROUP BY hour",
             )?;
             let rows = stmt.query_map(params![all_years as i32, year_filter], |r| {
@@ -761,7 +781,7 @@ impl StateDb {
         {
             let mut stmt = conn.prepare(
                 "SELECT weekday, COUNT(*) FROM usage_events
-                 WHERE (?1 = 1 OR year = ?2)
+                 WHERE (?1 = 1 OR year = ?2) AND event_type != 'shortcut'
                  GROUP BY weekday",
             )?;
             let rows = stmt.query_map(params![all_years as i32, year_filter], |r| {
@@ -793,9 +813,9 @@ impl StateDb {
             let mut stmt = conn.prepare(
                 "SELECT month,
                         SUM(CASE WHEN event_type = 'wake' THEN 1 ELSE 0 END),
-                        SUM(CASE WHEN event_type != 'wake' THEN 1 ELSE 0 END)
+                        SUM(CASE WHEN event_type NOT IN ('wake', 'shortcut') THEN 1 ELSE 0 END)
                  FROM usage_events
-                 WHERE (?1 = 1 OR year = ?2)
+                 WHERE (?1 = 1 OR year = ?2) AND event_type != 'shortcut'
                  GROUP BY month",
             )?;
             let rows = stmt.query_map(params![all_years as i32, year_filter], |r| {
@@ -827,7 +847,7 @@ impl StateDb {
         {
             let mut stmt = conn.prepare(
                 "SELECT category, COUNT(*) FROM usage_events
-                 WHERE (?1 = 1 OR year = ?2) AND event_type != 'wake'
+                 WHERE (?1 = 1 OR year = ?2) AND event_type NOT IN ('wake', 'shortcut')
                  GROUP BY category
                  ORDER BY COUNT(*) DESC",
             )?;
@@ -894,7 +914,7 @@ impl StateDb {
             let mut stmt = conn.prepare(
                 "SELECT COALESCE(item_id, ''), COALESCE(MAX(item_title), item_id, ''), MAX(category), COUNT(*)
                  FROM usage_events
-                 WHERE (?1 = 1 OR year = ?2) AND event_type != 'wake' AND item_id IS NOT NULL
+                 WHERE (?1 = 1 OR year = ?2) AND event_type NOT IN ('wake', 'shortcut') AND item_id IS NOT NULL
                  GROUP BY item_id
                  ORDER BY COUNT(*) DESC
                  LIMIT 15",
@@ -940,6 +960,129 @@ impl StateDb {
             }
         }
 
+        // Top Wake Sources (frontmost app when Beck was summoned)
+        let mut top_wake_sources = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT frontmost_app, COUNT(*)
+                 FROM usage_events
+                 WHERE (?1 = 1 OR year = ?2)
+                   AND event_type = 'wake'
+                   AND frontmost_app IS NOT NULL
+                   AND frontmost_app != ''
+                   AND frontmost_app != 'Beck'
+                 GROUP BY frontmost_app
+                 ORDER BY COUNT(*) DESC
+                 LIMIT 6",
+            )?;
+            let rows = stmt.query_map(params![all_years as i32, year_filter], |r| {
+                let name: String = r.get(0)?;
+                Ok(RankedStat {
+                    id: name.clone(),
+                    title: name,
+                    category: "wake_source".into(),
+                    count: r.get::<_, i64>(1)? as u64,
+                    icon_path: None,
+                    icon_data_uri: None,
+                })
+            })?;
+            for r in rows {
+                top_wake_sources.push(r?);
+            }
+        }
+
+        // Top Recorded Shortcuts (granular shortcut events; caller also injects primary wake hotkey)
+        let mut top_shortcuts = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT COALESCE(item_id, ''), COALESCE(MAX(item_title), item_id, ''), COUNT(*)
+                 FROM usage_events
+                 WHERE (?1 = 1 OR year = ?2)
+                   AND event_type = 'shortcut'
+                   AND item_id IS NOT NULL
+                   AND item_id != ''
+                 GROUP BY item_id
+                 ORDER BY COUNT(*) DESC
+                 LIMIT 8",
+            )?;
+            let rows = stmt.query_map(params![all_years as i32, year_filter], |r| {
+                Ok(RankedStat {
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    category: "shortcut".into(),
+                    count: r.get::<_, i64>(2)? as u64,
+                    icon_path: None,
+                    icon_data_uri: None,
+                })
+            })?;
+            for r in rows {
+                top_shortcuts.push(r?);
+            }
+        }
+
+        // Average keystrokes per action & zero-query instant hit ratio
+        let (avg_query_len, zero_query_count): (f64, u64) = conn
+            .query_row(
+                "SELECT COALESCE(AVG(query_len), 0.0),
+                        COALESCE(SUM(CASE WHEN query_len = 0 THEN 1 ELSE 0 END), 0)
+                 FROM usage_events
+                 WHERE (?1 = 1 OR year = ?2) AND event_type NOT IN ('wake', 'shortcut')",
+                params![all_years as i32, year_filter],
+                |r| Ok((r.get::<_, f64>(0)?, r.get::<_, i64>(1)? as u64)),
+            )
+            .unwrap_or((0.0, 0));
+        let avg_query_len = (avg_query_len * 10.0).round() / 10.0;
+        let instant_action_pct = if total_actions > 0 {
+            ((zero_query_count as f64 / total_actions as f64) * 100.0).round()
+        } else {
+            0.0
+        };
+
+        // Late-night events (22:00 - 04:59)
+        let late_night_events: u64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM usage_events
+                 WHERE (?1 = 1 OR year = ?2)
+                   AND event_type != 'shortcut'
+                   AND (hour >= 22 OR hour < 5)",
+                params![all_years as i32, year_filter],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as u64;
+
+        // Busiest single day
+        let (peak_day_date, peak_day_count) = daily_heatmap
+            .iter()
+            .max_by_key(|d| d.count)
+            .map(|d| (Some(d.date.clone()), d.count))
+            .unwrap_or((None, 0));
+
+        // Geek toolkit highlights
+        let clipboard_actions: u64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM usage_events
+                 WHERE (?1 = 1 OR year = ?2) AND category = 'clipboard'",
+                params![all_years as i32, year_filter],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as u64;
+        let processes_killed: u64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM usage_events
+                 WHERE (?1 = 1 OR year = ?2) AND event_type = 'process_kill'",
+                params![all_years as i32, year_filter],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as u64;
+        let apps_uninstalled: u64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM usage_events
+                 WHERE (?1 = 1 OR year = ?2) AND event_type = 'uninstall_app'",
+                params![all_years as i32, year_filter],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as u64;
+
         Ok(UsageStatsReport {
             year,
             available_years,
@@ -966,6 +1109,16 @@ impl StateDb {
             top_apps,
             top_items,
             top_aliases,
+            top_wake_sources,
+            top_shortcuts,
+            avg_query_len,
+            instant_action_pct,
+            late_night_events,
+            peak_day_date,
+            peak_day_count,
+            clipboard_actions,
+            processes_killed,
+            apps_uninstalled,
             estimated_time_saved_secs,
         })
     }

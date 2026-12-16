@@ -1584,9 +1584,71 @@ impl BeckDaemon {
                     .filter(|s| s.alias.as_deref().is_some_and(|v| !v.trim().is_empty()))
                     .count();
             report.aliases_count += config_aliases as u64;
+
+            // Assemble Top Shortcuts: primary wake hotkey + recorded panel shortcuts + matched aliases
+            let hotkey_label = format_hotkey_symbols(&ws.config.general.hotkey);
+            let mut merged_shortcuts = std::mem::take(&mut report.top_shortcuts);
+            if report.total_wakes > 0
+                && !merged_shortcuts.iter().any(|s| s.id == hotkey_label)
+            {
+                merged_shortcuts.push(beck_core::db::RankedStat {
+                    id: hotkey_label.clone(),
+                    title: "Summon Beck".into(),
+                    category: "shortcut".into(),
+                    count: report.total_wakes,
+                    icon_path: None,
+                    icon_data_uri: None,
+                });
+            }
+            if !merged_shortcuts.iter().any(|s| s.id == "↵") && report.total_actions > 0 {
+                merged_shortcuts.push(beck_core::db::RankedStat {
+                    id: "↵".into(),
+                    title: "Execute".into(),
+                    category: "shortcut".into(),
+                    count: report.total_actions,
+                    icon_path: None,
+                    icon_data_uri: None,
+                });
+            }
+            for alias in report.top_aliases.iter().take(3) {
+                if !merged_shortcuts.iter().any(|s| s.id == alias.id) {
+                    merged_shortcuts.push(beck_core::db::RankedStat {
+                        id: alias.id.clone(),
+                        title: alias.title.clone(),
+                        category: "alias".into(),
+                        count: alias.count,
+                        icon_path: None,
+                        icon_data_uri: None,
+                    });
+                }
+            }
+            merged_shortcuts.sort_by(|a, b| b.count.cmp(&a.count));
+            merged_shortcuts.truncate(6);
+            report.top_shortcuts = merged_shortcuts;
         }
 
         Ok(report)
+    }
+
+    pub fn record_shortcut(&self, key: &str, label: &str) {
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let _ = self.db.record_usage_event(UsageEventInput {
+            event_type: "shortcut".into(),
+            category: "shortcut".into(),
+            item_id: Some(trimmed.to_string()),
+            item_title: Some(if label.trim().is_empty() {
+                trimmed.to_string()
+            } else {
+                label.trim().to_string()
+            }),
+            matched_alias: None,
+            query_len: 0,
+            frontmost_app: self.context.read().frontmost_app_name.clone(),
+            elapsed_ms: 0,
+        });
     }
 
     pub fn export_usage_stats(&self, year: Option<i32>) -> Result<String> {
@@ -3552,4 +3614,30 @@ fn detect_code_language(text: &str) -> Option<String> {
         return Some("python".into());
     }
     None
+}
+
+fn format_hotkey_symbols(spec: &str) -> String {
+    let mut out = String::new();
+    for raw in spec.split('+') {
+        let part = raw.trim();
+        if part.is_empty() {
+            continue;
+        }
+        match part.to_ascii_lowercase().as_str() {
+            "command" | "cmd" | "super" | "meta" => out.push('⌘'),
+            "option" | "alt" => out.push('⌥'),
+            "shift" => out.push('⇧'),
+            "control" | "ctrl" => out.push('⌃'),
+            "space" => out.push_str("Space"),
+            "return" | "enter" => out.push('↵'),
+            "tab" => out.push('⇥'),
+            "escape" | "esc" => out.push('⎋'),
+            _ => out.push_str(&part.to_ascii_uppercase()),
+        }
+    }
+    if out.is_empty() {
+        "⌘Space".into()
+    } else {
+        out
+    }
 }

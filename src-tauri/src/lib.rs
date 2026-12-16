@@ -963,6 +963,11 @@ fn export_usage_stats(
 }
 
 #[tauri::command]
+fn record_shortcut(daemon: State<'_, Arc<BeckDaemon>>, key: String, label: String) {
+    daemon.record_shortcut(&key, &label);
+}
+
+#[tauri::command]
 fn export_wrapped_png(
     daemon: State<'_, Arc<BeckDaemon>>,
     year: Option<i32>,
@@ -1212,6 +1217,7 @@ pub fn run() {
             setup_sync_passphrase,
             trigger_sync_now,
             get_usage_stats,
+            record_shortcut,
             export_usage_stats,
             export_wrapped_png,
             list_uninstallable_apps,

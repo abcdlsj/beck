@@ -1926,6 +1926,47 @@
   opacity: 0.45;
 }
 
+.wm-flow-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.wm-flow-tag {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+  color: #7c7c8c;
+  flex-shrink: 0;
+}
+
+.wm-flow-node {
+  font-size: 11px;
+  font-weight: 500;
+  color: #c8c8d4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wm-flow-node.is-dest {
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.wm-flow-arrow {
+  font-size: 11px;
+  color: #fa4a52;
+  flex-shrink: 0;
+}
+
 .wm-archetype-block {
   display: flex;
   flex-direction: column;
@@ -2075,10 +2116,10 @@
 }
 
 .wm-app-plinth {
-  width: 64px;
-  height: 64px;
+  width: 56px;
+  height: 56px;
   flex-shrink: 0;
-  border-radius: 14px;
+  border-radius: 13px;
   background: rgba(255, 255, 255, 0.04);
   border: 1px solid rgba(255, 255, 255, 0.12);
   display: flex;
@@ -2090,9 +2131,9 @@
 }
 
 .wm-app-icon-lg {
-  width: 50px;
-  height: 50px;
-  border-radius: 11px;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
   object-fit: cover;
 }
 
@@ -2125,6 +2166,58 @@
 .wm-spotlight-count {
   font-size: 12px;
   color: #9c9caa;
+}
+
+.wm-shortcut-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.065);
+  min-width: 0;
+}
+
+.wm-shortcut-label {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.1em;
+  color: #747482;
+  flex-shrink: 0;
+}
+
+.wm-shortcut-items {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.wm-shortcut-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.wm-kbd {
+  font-family: var(--font-keycap);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  color: #f0f0f6;
+  padding: 2.5px 5.5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.075);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.wm-shortcut-cnt {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: #9494a4;
 }
 
 /* Tier 1 Right — Runners-up */
@@ -2210,6 +2303,19 @@
 }
 
 /* Tier 2 — Real Data Rhythms */
+.wm-head-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.wm-night-badge {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  color: #7e7e8e;
+}
+
 .wm-peak-pill {
   display: inline-flex;
   align-items: center;
