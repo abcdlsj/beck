@@ -271,35 +271,54 @@ function drawCrimsonRibbonBackdrop(
   ctx.clip();
 
   // Deep obsidian crimson base
-  ctx.fillStyle = '#090506';
+  ctx.fillStyle = '#060102';
   ctx.fillRect(x, y, w, h);
 
-  // Diagonal sculptural crimson satin folds (matching Beck brand crimson #D9262E)
-  const folds = [
-    { cx: 0.25, cy: 0.15, width: 0.24, c0: '#210407', c1: '#B31822', c2: '#F24444', c3: '#1B0305' },
-    { cx: 0.56, cy: 0.48, width: 0.30, c0: '#1A0306', c1: '#D11E28', c2: '#FF5C58', c3: '#120204' },
-    { cx: 0.88, cy: 0.78, width: 0.25, c0: '#1D0306', c1: '#9E141C', c2: '#E3393D', c3: '#0C0203' },
-  ];
+  // Sculptural folded crimson metallic satin ribbons with razor-sharp shadow valleys
+  const diagGrad = ctx.createLinearGradient(x, y + h, x + w, y);
+  diagGrad.addColorStop(0.0, '#050102');
+  diagGrad.addColorStop(0.18, '#090203');
+  diagGrad.addColorStop(0.24, '#220407');
+  diagGrad.addColorStop(0.32, '#9D121B');
+  diagGrad.addColorStop(0.37, '#F24344');
+  diagGrad.addColorStop(0.382, '#FF8078');
+  diagGrad.addColorStop(0.392, '#0B0203');
+  diagGrad.addColorStop(0.45, '#050102');
+  diagGrad.addColorStop(0.47, '#2A0408');
+  diagGrad.addColorStop(0.55, '#C61923');
+  diagGrad.addColorStop(0.605, '#FF5D56');
+  diagGrad.addColorStop(0.616, '#FF9890');
+  diagGrad.addColorStop(0.628, '#0E0204');
+  diagGrad.addColorStop(0.68, '#060102');
+  diagGrad.addColorStop(0.71, '#34060B');
+  diagGrad.addColorStop(0.80, '#B21620');
+  diagGrad.addColorStop(0.85, '#EF4546');
+  diagGrad.addColorStop(0.865, '#100204');
+  diagGrad.addColorStop(1.0, '#050102');
+  ctx.fillStyle = diagGrad;
+  ctx.fillRect(x, y, w, h);
 
-  ctx.translate(x + w * 0.5, y + h * 0.5);
-  ctx.rotate((42 * Math.PI) / 180);
-  const diag = Math.hypot(w, h) * 1.4;
-
-  for (const fold of folds) {
-    const bandX = (fold.cx - 0.5) * diag;
-    const bandW = fold.width * diag;
-    const grad = ctx.createLinearGradient(bandX - bandW / 2, 0, bandX + bandW / 2, 0);
-    grad.addColorStop(0, fold.c0);
-    grad.addColorStop(0.28, fold.c1);
-    grad.addColorStop(0.54, fold.c2);
-    grad.addColorStop(0.76, fold.c1);
-    grad.addColorStop(1, fold.c3);
-    ctx.fillStyle = grad;
-    ctx.fillRect(bandX - bandW / 2, -diag, bandW, diag * 2);
-
-    // Subtle specular seam
-    ctx.fillStyle = 'rgba(255, 195, 190, 0.22)';
-    ctx.fillRect(bandX + bandW * 0.04, -diag, 3, diag * 2);
+  // Subtle fine metallic silk grain
+  const grainCanvas = document.createElement('canvas');
+  grainCanvas.width = 96;
+  grainCanvas.height = 96;
+  const gctx = grainCanvas.getContext('2d');
+  if (gctx) {
+    const img = gctx.createImageData(96, 96);
+    for (let i = 0; i < img.data.length; i += 4) {
+      const v = ((i * 2654435761) >>> 24) & 0xff;
+      img.data[i] = v;
+      img.data[i + 1] = v;
+      img.data[i + 2] = v;
+      img.data[i + 3] = 24;
+    }
+    gctx.putImageData(img, 0, 0);
+    const pat = ctx.createPattern(grainCanvas, 'repeat');
+    if (pat) {
+      ctx.globalCompositeOperation = 'overlay';
+      ctx.fillStyle = pat;
+      ctx.fillRect(x, y, w, h);
+    }
   }
 
   ctx.restore();
