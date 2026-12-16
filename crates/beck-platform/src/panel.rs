@@ -353,10 +353,12 @@ mod mac {
 
     /// Canonical Space/Fullscreen collection behavior so the launcher floats over regular
     /// desktops and native macOS fullscreen Spaces (e.g. fullscreen Chrome) without Space swipes.
+    /// Deliberately omits `Stationary` because combining `Stationary` with `CanJoinAllSpaces` on
+    /// an ordered-out `NSPanel` can cause SkyLight to pin its `CGWindowID` to a stale Space across
+    /// sleep/wake or Mission Control Space churn.
     pub(super) fn panel_collection_behavior() -> NSWindowCollectionBehavior {
         NSWindowCollectionBehavior::CanJoinAllSpaces
             | NSWindowCollectionBehavior::FullScreenAuxiliary
-            | NSWindowCollectionBehavior::Stationary
             | NSWindowCollectionBehavior::IgnoresCycle
     }
 
@@ -366,6 +368,98 @@ mod mac {
     /// way SkyLight cannot recover.
     pub(super) fn panel_init_style_mask() -> NSWindowStyleMask {
         NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel
+    }
+
+    unsafe fn create_floating_panel(
+        mtm: MainThreadMarker,
+        initial_frame: NSRect,
+    ) -> Retained<BeckFloatingPanel> {
+        let panel: Retained<BeckFloatingPanel> = unsafe {
+            let alloc = mtm.alloc::<BeckFloatingPanel>();
+            msg_send![
+                alloc,
+                initWithContentRect: initial_frame,
+                styleMask: panel_init_style_mask(),
+                backing: NSBackingStoreType::Buffered,
+                defer: false
+            ]
+        };
+
+        panel.setFloatingPanel(true);
+        panel.setWorksWhenModal(true);
+        panel.setBecomesKeyOnlyIfNeeded(false);
+        unsafe {
+            panel.setReleasedWhenClosed(false);
+        }
+        // Float above normal & fullscreen windows (NSPopUpMenuWindowLevel = 101)
+        panel.setLevel(PANEL_WINDOW_LEVEL);
+        panel.setHidesOnDeactivate(false);
+        panel.setOpaque(false);
+        panel.setHasShadow(true);
+        panel.setBackgroundColor(Some(&NSColor::clearColor()));
+        panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
+        panel.setCollectionBehavior(panel_collection_behavior());
+        panel
+    }
+
+    fn apply_content_view_corner_mask(content_view: &NSView) {
+        content_view.setWantsLayer(true);
+        let _: () = unsafe {
+            let cv_layer: *mut AnyObject = msg_send![content_view, layer];
+            if !cv_layer.is_null() {
+                let clear = NSColor::clearColor();
+                let cg_clear: *mut c_void = msg_send![&*clear, CGColor];
+                let _: () = msg_send![cv_layer, setBackgroundColor: cg_clear];
+                let _: () = msg_send![cv_layer, setCornerRadius: 12.0_f64];
+                let _: () = msg_send![cv_layer, setMasksToBounds: true];
+                if msg_send![cv_layer, respondsToSelector: sel!(setCornerCurve:)] {
+                    let curve = NSString::from_str("circular");
+                    let _: () = msg_send![cv_layer, setCornerCurve: &*curve];
+                }
+            }
+        };
+    }
+
+    /// Replaces a hosted `BeckFloatingPanel` whose `CGWindowID` was pinned by SkyLight to a
+    /// stale/inactive Space (e.g. after long uptime, display sleep/wake, or Space churn) with a
+    /// fresh birth-initialized `BeckFloatingPanel`, reparenting the live `WryWebView` contentView
+    /// with zero WebView reload.
+    unsafe fn recreate_hosted_panel(ns_window_ptr: *mut c_void) -> Option<&'static NSWindow> {
+        let tao_key = ns_window_ptr as usize;
+        let old_raw = HOSTED_PANELS.lock().get(&tao_key).copied()?;
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let old_panel: Retained<BeckFloatingPanel> =
+            unsafe { Retained::from_raw(old_raw as *mut BeckFloatingPanel)? };
+
+        let frame = old_panel.frame();
+        let old_appearance: *mut AnyObject = unsafe { msg_send![&*old_panel, appearance] };
+        let new_panel = unsafe { create_floating_panel(mtm, frame) };
+        if !old_appearance.is_null() {
+            let _: () = unsafe { msg_send![&*new_panel, setAppearance: old_appearance] };
+        }
+
+        if let Some(content_view) = old_panel.contentView() {
+            let placeholder = NSView::initWithFrame(mtm.alloc::<NSView>(), NSRect::ZERO);
+            old_panel.setContentView(Some(&placeholder));
+            old_panel.orderOut(None);
+            old_panel.close();
+
+            content_view.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewWidthSizable
+                    | NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            new_panel.setContentView(Some(&content_view));
+            apply_content_view_corner_mask(&content_view);
+        } else {
+            old_panel.orderOut(None);
+            old_panel.close();
+        }
+        new_panel.invalidateShadow();
+
+        let new_raw = Retained::into_raw(new_panel) as usize;
+        HOSTED_PANELS.lock().insert(tao_key, new_raw);
+        drop(old_panel);
+        Some(unsafe { &*(new_raw as *const NSWindow) })
     }
 
     /// Hosts Tauri's `WryWebView` content view inside a genuine, birth-initialized
@@ -400,31 +494,7 @@ mod mac {
         if !already_hosted {
             let tao_win: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
             let initial_frame = tao_win.frame();
-            let panel: Retained<BeckFloatingPanel> = unsafe {
-                let alloc = mtm.alloc::<BeckFloatingPanel>();
-                msg_send![
-                    alloc,
-                    initWithContentRect: initial_frame,
-                    styleMask: panel_init_style_mask(),
-                    backing: NSBackingStoreType::Buffered,
-                    defer: false
-                ]
-            };
-
-            panel.setFloatingPanel(true);
-            panel.setWorksWhenModal(true);
-            panel.setBecomesKeyOnlyIfNeeded(false);
-            unsafe {
-                panel.setReleasedWhenClosed(false);
-            }
-            // Float above normal & fullscreen windows (NSPopUpMenuWindowLevel = 101)
-            panel.setLevel(PANEL_WINDOW_LEVEL);
-            panel.setHidesOnDeactivate(false);
-            panel.setOpaque(false);
-            panel.setHasShadow(true);
-            panel.setBackgroundColor(Some(&NSColor::clearColor()));
-            panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
-            panel.setCollectionBehavior(panel_collection_behavior());
+            let panel = unsafe { create_floating_panel(mtm, initial_frame) };
 
             // Reparent Tauri's contentView (containing WryWebView) into the genuine NSPanel
             // and keep the empty TaoWindow permanently hidden out of all Spaces.
@@ -454,22 +524,7 @@ mod mac {
         // Clip content view layer to a clean 12px circular corner mask matching CSS `border-radius: 12px`
         // (without an NSVisualEffectView backdrop that leaks corner artifacts over bright windows on macOS).
         if let Some(content_view) = win.contentView() {
-            content_view.setWantsLayer(true);
-            let _: () = unsafe {
-                let cv_layer: *mut AnyObject = msg_send![&*content_view, layer];
-                if !cv_layer.is_null() {
-                    let clear = NSColor::clearColor();
-                    let cg_clear: *mut c_void = msg_send![&*clear, CGColor];
-                    let _: () = msg_send![cv_layer, setBackgroundColor: cg_clear];
-                    let _: () = msg_send![cv_layer, setCornerRadius: 12.0_f64];
-                    let _: () = msg_send![cv_layer, setMasksToBounds: true];
-                    if msg_send![cv_layer, respondsToSelector: sel!(setCornerCurve:)] {
-                        let curve = NSString::from_str("circular");
-                        let _: () = msg_send![cv_layer, setCornerCurve: &*curve];
-                    }
-                }
-            };
-
+            apply_content_view_corner_mask(&content_view);
             configure_native_webviews(&content_view);
         }
 
@@ -680,6 +735,65 @@ mod mac {
         win.invalidateShadow();
     }
 
+    /// Centers the panel on the active/cursor screen with explicit width/height bounds
+    /// (clamped to fit inside the screen with comfortable margins). Used for wide showcase
+    /// views such as Beck Wrapped.
+    ///
+    /// # Safety
+    /// Must be called on the main thread with a valid `NSWindow*`.
+    pub unsafe fn reposition_panel_custom(
+        ns_window_ptr: *mut c_void,
+        width: f64,
+        height: f64,
+        top_anchor_ratio: f64,
+    ) {
+        let Some(win) = (unsafe { resolve_panel_window(ns_window_ptr) }) else {
+            return;
+        };
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let mouse = NSEvent::mouseLocation();
+        let screens = NSScreen::screens(mtm);
+        let screen = screens
+            .iter()
+            .find(|s| {
+                let f = s.frame();
+                mouse.x >= f.origin.x
+                    && mouse.x <= f.origin.x + f.size.width
+                    && mouse.y >= f.origin.y
+                    && mouse.y <= f.origin.y + f.size.height
+            })
+            .or_else(|| NSScreen::mainScreen(mtm));
+
+        let Some(screen) = screen else {
+            return;
+        };
+
+        let f = screen.frame();
+        let max_w = (f.size.width - 48.0).max(680.0);
+        let max_h = (f.size.height - 96.0).max(340.0);
+        let clamped_w = width.clamp(680.0, max_w).round();
+        let clamped_h = height.clamp(300.0, max_h).round();
+        let x = (f.origin.x + ((f.size.width - clamped_w) * 0.5)).round();
+        let raw_top = (f.origin.y + (f.size.height * (1.0 - top_anchor_ratio))).round();
+        let min_origin_y = (f.origin.y + 32.0).round();
+        let origin_y = (raw_top - clamped_h).max(min_origin_y).round();
+
+        let rect = NSRect::new(
+            NSPoint::new(x, origin_y),
+            NSSize::new(clamped_w, clamped_h),
+        );
+        let cur = win.frame();
+        if (cur.origin.x - x).abs() < 0.5
+            && (cur.origin.y - origin_y).abs() < 0.5
+            && (cur.size.width - clamped_w).abs() < 0.5
+            && (cur.size.height - clamped_h).abs() < 0.5
+        {
+            return;
+        }
+        win.setFrame_display(rect, true);
+        win.invalidateShadow();
+    }
+
     pub unsafe fn reposition_panel_top_22_percent(ns_window_ptr: *mut c_void, height: f64) {
         unsafe {
             reposition_panel_for_preset(
@@ -740,7 +854,7 @@ mod mac {
     /// # Safety
     /// Must be called on the main thread with a valid `NSWindow*`.
     pub unsafe fn show_panel_non_activating(ns_window_ptr: *mut c_void) {
-        let Some(win) = (unsafe { resolve_panel_window(ns_window_ptr) }) else {
+        let Some(mut win) = (unsafe { resolve_panel_window(ns_window_ptr) }) else {
             return;
         };
         let desired_behavior = panel_collection_behavior();
@@ -761,6 +875,22 @@ mod mac {
         }
         win.orderFrontRegardless();
         win.makeKeyAndOrderFront(None);
+
+        // Self-heal if SkyLight permanently pinned the existing panel CGWindowID to a stale/dead
+        // Space (observed after multi-day uptime / display sleep-wake / Space churn): allocate a
+        // fresh birth-initialized BeckFloatingPanel and reparent the live WryWebView into it.
+        if !win.isOnActiveSpace() || !win.isVisible() {
+            tracing::warn!(
+                on_active_space = win.isOnActiveSpace(),
+                visible = win.isVisible(),
+                "BeckFloatingPanel failed to appear on active Space after orderFront; recreating native NSPanel container"
+            );
+            if let Some(fresh_win) = unsafe { recreate_hosted_panel(ns_window_ptr) } {
+                win = fresh_win;
+                win.orderFrontRegardless();
+                win.makeKeyAndOrderFront(None);
+            }
+        }
 
         // Explicitly bind the embedded WKWebView as firstResponder so immediate typing and IME
         // work reliably inside a NonactivatingPanel even when Beck is not the active application.
@@ -927,6 +1057,24 @@ pub unsafe fn reposition_panel_for_preset(
 
 /// # Safety
 /// `ns_window_ptr` must be a valid `NSWindow*` on the macOS main thread.
+pub unsafe fn reposition_panel_custom(
+    ns_window_ptr: *mut core::ffi::c_void,
+    width: f64,
+    height: f64,
+    top_anchor_ratio: f64,
+) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        mac::reposition_panel_custom(ns_window_ptr, width, height, top_anchor_ratio);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (ns_window_ptr, width, height, top_anchor_ratio);
+    }
+}
+
+/// # Safety
+/// `ns_window_ptr` must be a valid `NSWindow*` on the macOS main thread.
 pub unsafe fn reposition_panel_top_22_percent(ns_window_ptr: *mut core::ffi::c_void, height: f64) {
     unsafe {
         reposition_panel_for_preset(
@@ -1005,7 +1153,7 @@ mod tests {
         let behavior = panel_collection_behavior();
         assert!(behavior.contains(NSWindowCollectionBehavior::CanJoinAllSpaces));
         assert!(behavior.contains(NSWindowCollectionBehavior::FullScreenAuxiliary));
-        assert!(behavior.contains(NSWindowCollectionBehavior::Stationary));
+        assert!(!behavior.contains(NSWindowCollectionBehavior::Stationary));
         assert!(behavior.contains(NSWindowCollectionBehavior::IgnoresCycle));
     }
 

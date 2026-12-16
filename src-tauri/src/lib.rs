@@ -819,6 +819,21 @@ fn panel_resize(app: AppHandle, daemon: State<'_, Arc<BeckDaemon>>, height: f64)
 }
 
 #[tauri::command]
+fn set_panel_custom_size(app: AppHandle, daemon: State<'_, Arc<BeckDaemon>>, width: f64, height: f64) {
+    daemon.record_panel_height(height);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = handle.get_webview_window("main")
+            && let Ok(ns_win) = win.ns_window()
+        {
+            unsafe {
+                beck_platform::panel::reposition_panel_custom(ns_win, width, height, 0.14);
+            }
+        }
+    });
+}
+
+#[tauri::command]
 fn panel_hide(app: AppHandle, daemon: State<'_, Arc<BeckDaemon>>) {
     daemon.hide_panel(&app);
 }
@@ -945,6 +960,17 @@ fn export_usage_stats(
     year: Option<i32>,
 ) -> Result<String, String> {
     daemon.export_usage_stats(year).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_wrapped_png(
+    daemon: State<'_, Arc<BeckDaemon>>,
+    year: Option<i32>,
+    png_base64: String,
+) -> Result<String, String> {
+    daemon
+        .export_wrapped_png(year, &png_base64)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1171,6 +1197,7 @@ pub fn run() {
             stream_finish_action,
             cancel_active_stream,
             panel_resize,
+            set_panel_custom_size,
             panel_hide,
             reveal_initial_panel,
             panel_ready_flush,
@@ -1186,6 +1213,7 @@ pub fn run() {
             trigger_sync_now,
             get_usage_stats,
             export_usage_stats,
+            export_wrapped_png,
             list_uninstallable_apps,
             inspect_uninstall_plan,
             execute_uninstall_app,

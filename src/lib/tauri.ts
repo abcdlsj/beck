@@ -97,6 +97,8 @@ export const api = {
     invoke<string>('stream_finish_action', { text, replaceSelection }),
   cancelActiveStream: () => invoke<boolean>('cancel_active_stream'),
   panelResize: (height: number) => invoke<void>('panel_resize', { height }),
+  setPanelCustomSize: (width: number, height: number) =>
+    invoke<void>('set_panel_custom_size', { width, height }),
   panelHide: () => invoke<void>('panel_hide'),
   revealInitialPanel: () => invoke<void>('reveal_initial_panel'),
   panelReadyFlush: () => invoke<string>('panel_ready_flush'),
@@ -115,6 +117,8 @@ export const api = {
   triggerSyncNow: () => invoke<string>('trigger_sync_now'),
   getUsageStats: (year: number | null) => invoke<UsageStatsReport>('get_usage_stats', { year }),
   exportUsageStats: (year: number | null) => invoke<string>('export_usage_stats', { year }),
+  exportWrappedPng: (year: number | null, pngBase64: string) =>
+    invoke<string>('export_wrapped_png', { year, pngBase64 }),
   listUninstallableApps: (query: string) =>
     invoke<UninstallAppRow[]>('list_uninstallable_apps', { query }),
   inspectUninstallPlan: (appId: string) =>

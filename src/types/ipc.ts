@@ -133,6 +133,8 @@ export interface RankedStat {
   title: string;
   category: string;
   count: number;
+  icon_path?: string | null;
+  icon_data_uri?: string | null;
 }
 
 export interface CategoryStat {
@@ -155,13 +157,21 @@ export interface DayStat {
 export interface UsageStatsReport {
   year: number | null;
   available_years: number[];
+  first_used_date: string | null;
+  days_since_install: number;
   total_wakes: number;
   total_actions: number;
+  apps_launched: number;
+  commands_run: number;
+  unique_apps_used: number;
+  aliases_count: number;
   active_days: number;
   current_streak_days: number;
   longest_streak_days: number;
   peak_hour: number;
   busiest_weekday: number;
+  busiest_month: number;
+  actions_per_day: number;
   hourly_distribution: number[];
   weekday_distribution: number[];
   monthly_activity: MonthStat[];

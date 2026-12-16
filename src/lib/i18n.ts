@@ -396,8 +396,12 @@ const EN = {
 
   stats: {
     loading: 'Loading local stats…',
+    wrappedTab: 'Wrapped',
+    detailsTab: 'Details',
     allTime: 'All Time',
-    exportJson: 'Export Wrapped JSON',
+    exportPng: 'Export PNG',
+    exportingPng: 'Exporting…',
+    exportJson: 'Export JSON',
     wakes: 'Wakes',
     actions: 'Actions',
     activeDays: 'Active Days',
@@ -837,8 +841,12 @@ const ZH: typeof EN = {
 
   stats: {
     loading: '正在加载本地统计…',
+    wrappedTab: '年度总结',
+    detailsTab: '明细统计',
     allTime: '全部时间',
-    exportJson: '导出年度 JSON',
+    exportPng: '导出海报 PNG',
+    exportingPng: '正在导出…',
+    exportJson: '导出 JSON',
     wakes: '唤起次数',
     actions: '执行操作',
     activeDays: '活跃天数',

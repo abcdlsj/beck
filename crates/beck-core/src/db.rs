@@ -98,6 +98,10 @@ pub struct RankedStat {
     pub title: String,
     pub category: String,
     pub count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_data_uri: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -124,13 +128,29 @@ pub struct DayStat {
 pub struct UsageStatsReport {
     pub year: Option<i32>,
     pub available_years: Vec<i32>,
+    #[serde(default)]
+    pub first_used_date: Option<String>,
+    #[serde(default)]
+    pub days_since_install: u64,
     pub total_wakes: u64,
     pub total_actions: u64,
+    #[serde(default)]
+    pub apps_launched: u64,
+    #[serde(default)]
+    pub commands_run: u64,
+    #[serde(default)]
+    pub unique_apps_used: u64,
+    #[serde(default)]
+    pub aliases_count: u64,
     pub active_days: u64,
     pub current_streak_days: u64,
     pub longest_streak_days: u64,
     pub peak_hour: u32,
     pub busiest_weekday: u32,
+    #[serde(default)]
+    pub busiest_month: u32,
+    #[serde(default)]
+    pub actions_per_day: f64,
     pub hourly_distribution: Vec<u64>,
     pub weekday_distribution: Vec<u64>,
     pub monthly_activity: Vec<MonthStat>,
@@ -611,6 +631,12 @@ impl StateDb {
         let year_filter = year.unwrap_or(0);
         let all_years = year.is_none();
 
+        let first_used_date: Option<String> = conn
+            .query_row("SELECT MIN(local_date) FROM usage_events", [], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .unwrap_or(None);
+
         let total_wakes: u64 = conn.query_row(
             "SELECT COUNT(*) FROM usage_events
              WHERE (?1 = 1 OR year = ?2) AND event_type = 'wake'",
@@ -622,6 +648,33 @@ impl StateDb {
             "SELECT COUNT(*) FROM usage_events
              WHERE (?1 = 1 OR year = ?2) AND event_type != 'wake'",
             params![all_years as i32, year_filter],
+            |r| r.get::<_, i64>(0),
+        )? as u64;
+
+        let apps_launched: u64 = conn.query_row(
+            "SELECT COUNT(*) FROM usage_events
+             WHERE (?1 = 1 OR year = ?2) AND event_type = 'launch_app'",
+            params![all_years as i32, year_filter],
+            |r| r.get::<_, i64>(0),
+        )? as u64;
+
+        let commands_run: u64 = conn.query_row(
+            "SELECT COUNT(*) FROM usage_events
+             WHERE (?1 = 1 OR year = ?2) AND event_type NOT IN ('wake', 'launch_app')",
+            params![all_years as i32, year_filter],
+            |r| r.get::<_, i64>(0),
+        )? as u64;
+
+        let unique_apps_used: u64 = conn.query_row(
+            "SELECT COUNT(DISTINCT item_id) FROM usage_events
+             WHERE (?1 = 1 OR year = ?2) AND event_type = 'launch_app' AND item_id IS NOT NULL",
+            params![all_years as i32, year_filter],
+            |r| r.get::<_, i64>(0),
+        )? as u64;
+
+        let aliases_count: u64 = conn.query_row(
+            "SELECT COUNT(*) FROM pinned_aliases WHERE deleted = 0",
+            [],
             |r| r.get::<_, i64>(0),
         )? as u64;
 
@@ -663,6 +716,16 @@ impl StateDb {
             }
         }
         let today = Local::now().date_naive();
+        let days_since_install = first_used_date
+            .as_deref()
+            .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+            .map(|first| (today.signed_duration_since(first).num_days().max(0) + 1) as u64)
+            .unwrap_or(0);
+        let actions_per_day = if active_days > 0 {
+            ((total_actions as f64 / active_days as f64) * 10.0).round() / 10.0
+        } else {
+            0.0
+        };
         let current_streak_days = match prev_date {
             Some(last) if today.signed_duration_since(last).num_days() <= 1 => run_streak,
             _ => 0,
@@ -751,6 +814,13 @@ impl StateDb {
             }
         }
 
+        let busiest_month = monthly_activity
+            .iter()
+            .max_by_key(|m| (m.wakes + m.actions, m.actions))
+            .filter(|m| m.wakes + m.actions > 0)
+            .map(|m| m.month)
+            .unwrap_or_else(|| Local::now().month());
+
         // Category breakdown (excluding bare wakes)
         let mut category_breakdown = Vec::new();
         let mut estimated_time_saved_secs = 0u64;
@@ -792,13 +862,13 @@ impl StateDb {
             }
         }
 
-        // Top Apps
+        // Top Apps (strictly app launches, excluding uninstalls)
         let mut top_apps = Vec::new();
         {
             let mut stmt = conn.prepare(
                 "SELECT COALESCE(item_id, ''), COALESCE(MAX(item_title), item_id, 'App'), COUNT(*)
                  FROM usage_events
-                 WHERE (?1 = 1 OR year = ?2) AND category = 'app' AND item_id IS NOT NULL
+                 WHERE (?1 = 1 OR year = ?2) AND event_type = 'launch_app' AND item_id IS NOT NULL
                  GROUP BY item_id
                  ORDER BY COUNT(*) DESC
                  LIMIT 15",
@@ -809,6 +879,8 @@ impl StateDb {
                     title: r.get(1)?,
                     category: "app".into(),
                     count: r.get::<_, i64>(2)? as u64,
+                    icon_path: None,
+                    icon_data_uri: None,
                 })
             })?;
             for r in rows {
@@ -833,6 +905,8 @@ impl StateDb {
                     title: r.get(1)?,
                     category: r.get(2)?,
                     count: r.get::<_, i64>(3)? as u64,
+                    icon_path: None,
+                    icon_data_uri: None,
                 })
             })?;
             for r in rows {
@@ -857,6 +931,8 @@ impl StateDb {
                     title: r.get(1)?,
                     category: r.get(2)?,
                     count: r.get::<_, i64>(3)? as u64,
+                    icon_path: None,
+                    icon_data_uri: None,
                 })
             })?;
             for r in rows {
@@ -867,13 +943,21 @@ impl StateDb {
         Ok(UsageStatsReport {
             year,
             available_years,
+            first_used_date,
+            days_since_install,
             total_wakes,
             total_actions,
+            apps_launched,
+            commands_run,
+            unique_apps_used,
+            aliases_count,
             active_days,
             current_streak_days,
             longest_streak_days: longest_streak,
             peak_hour,
             busiest_weekday,
+            busiest_month,
+            actions_per_day,
             hourly_distribution,
             weekday_distribution,
             monthly_activity,

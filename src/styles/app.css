@@ -1701,6 +1701,712 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-shrink: 0;
+}
+
+.stats-toolbar-left,
+.stats-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stats-stage.is-wrapped {
+  padding: 10px 14px 12px;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.wrapped-export-btn {
+  border-color: rgba(229, 57, 53, 0.45);
+  background: rgba(229, 57, 53, 0.14);
+  color: #fff;
+}
+
+.wrapped-export-btn:hover:not(:disabled) {
+  background: rgba(229, 57, 53, 0.24);
+  border-color: rgba(255, 107, 107, 0.65);
+}
+
+/* Beck Wrapped — Obsidian & Crimson Satin Bento Poster */
+.wrapped-canvas {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  border-radius: 12px;
+  padding: 14px;
+  overflow: hidden;
+  display: flex;
+  background:
+    radial-gradient(ellipse at 50% 50%, rgba(0, 0, 0, 0.12) 30%, rgba(0, 0, 0, 0.72) 100%),
+    linear-gradient(
+      132deg,
+      #0c0304 0%,
+      #1b0407 14%,
+      #a81620 23%,
+      #eb3d40 28%,
+      #1a0305 36%,
+      #0f0204 46%,
+      #c61b25 56%,
+      #ff5a56 62%,
+      #180305 71%,
+      #8e121a 83%,
+      #de3337 89%,
+      #0b0203 100%
+    );
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.wrapped-bento {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-rows: 1.06fr 0.96fr 0.96fr 1.02fr;
+  background: #09090b;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  overflow: hidden;
+  box-shadow:
+    0 18px 42px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.wb-cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 12px 14px;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse at 50% 15%, rgba(255, 255, 255, 0.035) 0%, rgba(0, 0, 0, 0) 70%),
+    #0b0b0e;
+  border-right: 1px solid rgba(255, 255, 255, 0.075);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+}
+
+.wb-meta {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wb-eyebrow {
+  font-size: 9px;
+  line-height: 12px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.44);
+}
+
+.wb-val {
+  font-size: 21px;
+  line-height: 24px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-val-lg {
+  font-size: 22px;
+  line-height: 25px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-sub {
+  font-size: 11px;
+  line-height: 14px;
+  color: rgba(255, 255, 255, 0.5);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Grid placement — exact 6x4 asymmetric bento */
+.wb-installed {
+  grid-column: 1 / 3;
+  grid-row: 1 / 3;
+  background:
+    radial-gradient(circle at 50% 34%, rgba(229, 57, 53, 0.14) 0%, rgba(0, 0, 0, 0) 62%),
+    #0b0b0e;
+}
+
+.wb-opened {
+  grid-column: 3 / 4;
+  grid-row: 1 / 2;
+}
+
+.wb-commands {
+  grid-column: 4 / 5;
+  grid-row: 1 / 2;
+}
+
+.wb-launched {
+  grid-column: 5 / 6;
+  grid-row: 1 / 2;
+}
+
+.wb-hour {
+  grid-column: 6 / 7;
+  grid-row: 1 / 2;
+  border-right: none;
+}
+
+.wb-top-app {
+  grid-column: 1 / 3;
+  grid-row: 3 / 4;
+}
+
+.wb-hero {
+  grid-column: 3 / 5;
+  grid-row: 2 / 4;
+  justify-content: center;
+  align-items: center;
+  padding: 16px;
+  background: #140305;
+}
+
+.wb-weekday {
+  grid-column: 5 / 7;
+  grid-row: 2 / 3;
+  border-right: none;
+}
+
+.wb-apps-used {
+  grid-column: 1 / 2;
+  grid-row: 4 / 5;
+  border-bottom: none;
+}
+
+.wb-month {
+  grid-column: 2 / 3;
+  grid-row: 4 / 5;
+  border-bottom: none;
+}
+
+.wb-cadence {
+  grid-column: 3 / 4;
+  grid-row: 4 / 5;
+  border-bottom: none;
+}
+
+.wb-aliases {
+  grid-column: 4 / 5;
+  grid-row: 4 / 5;
+  border-bottom: none;
+}
+
+.wb-archetype {
+  grid-column: 5 / 7;
+  grid-row: 3 / 5;
+  border-right: none;
+  border-bottom: none;
+  background:
+    radial-gradient(circle at 52% 36%, rgba(229, 57, 53, 0.1) 0%, rgba(168, 85, 247, 0.05) 38%, rgba(0, 0, 0, 0) 70%),
+    #0b0b0e;
+}
+
+/* Cell 1: Obsidian Folder + Crimson Embers */
+.wb-folder-stage {
+  position: absolute;
+  inset: 0 0 64px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.wb-embers {
+  position: absolute;
+  inset: 10px 40px 56px;
+}
+
+.wb-ember {
+  position: absolute;
+  width: 2.5px;
+  height: 2.5px;
+  border-radius: 50%;
+  background: rgba(255, 118, 108, 0.72);
+  box-shadow: 0 0 6px rgba(255, 92, 86, 0.65);
+}
+
+.wb-ember.e1 { left: 26%; top: 14%; opacity: 0.45; }
+.wb-ember.e2 { left: 42%; top: 26%; opacity: 0.85; width: 3px; height: 3px; }
+.wb-ember.e3 { left: 58%; top: 18%; opacity: 0.55; }
+.wb-ember.e4 { left: 68%; top: 34%; opacity: 0.75; }
+.wb-ember.e5 { left: 34%; top: 48%; opacity: 0.65; }
+.wb-ember.e6 { left: 51%; top: 44%; opacity: 0.9; width: 3px; height: 3px; }
+.wb-ember.e7 { left: 62%; top: 56%; opacity: 0.5; }
+.wb-ember.e8 { left: 45%; top: 62%; opacity: 0.4; }
+
+.wb-folder {
+  position: relative;
+  width: 96px;
+  height: 68px;
+  margin-top: 24px;
+}
+
+.wb-folder-tab {
+  position: absolute;
+  top: -9px;
+  left: 0;
+  width: 40px;
+  height: 16px;
+  border-radius: 6px 6px 0 0;
+  background: linear-gradient(180deg, #25252d 0%, #17171d 100%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-bottom: none;
+}
+
+.wb-folder-body {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 9px;
+  background: linear-gradient(180deg, #24242b 0%, #101014 100%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 2px 0 rgba(242, 72, 68, 0.42),
+    0 12px 24px rgba(0, 0, 0, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wb-folder-mark {
+  width: 28px;
+  height: 28px;
+  color: rgba(255, 255, 255, 0.16);
+}
+
+/* Cell 2: Beck App Badge */
+.wb-app-badge {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: linear-gradient(145deg, #e53c3f 0%, #99121a 100%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 6px 14px rgba(217, 38, 46, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wb-app-badge-mark {
+  width: 20px;
+  height: 20px;
+  color: #ffffff;
+}
+
+/* Cell 3: Floating Command Keycap Tiles */
+.wb-cmd-tiles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.wb-cmd-tile {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: linear-gradient(180deg, #1d1d24 0%, #121217 100%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-keycap);
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.52);
+}
+
+.wb-cmd-tile.t1 { top: -6px; left: 10px; opacity: 0.35; }
+.wb-cmd-tile.t2 { top: 4px; left: 48px; opacity: 0.65; }
+.wb-cmd-tile.t3 { top: 26px; left: 82px; opacity: 0.85; color: rgba(255, 255, 255, 0.78); }
+.wb-cmd-tile.t4 { top: 4px; right: -4px; opacity: 0.35; }
+
+/* Cell 4: Mini Search Bar */
+.wb-mini-search {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  height: 28px;
+  border-radius: 7px;
+  background: #141419;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  pointer-events: none;
+}
+
+.wb-mini-search-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.28);
+  flex-shrink: 0;
+}
+
+.wb-mini-search-cursor {
+  width: 1.5px;
+  height: 12px;
+  background: rgba(255, 255, 255, 0.65);
+  flex-shrink: 0;
+}
+
+.wb-mini-search-text {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.32);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* Cell 5: Analog Clock Face */
+.wb-clock {
+  position: absolute;
+  top: -12px;
+  right: -10px;
+  width: 82px;
+  height: 82px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 42% 38%, #25252e 0%, #0e0e13 78%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  pointer-events: none;
+}
+
+.wb-clock-ring {
+  position: absolute;
+  inset: 7px;
+  border-radius: 50%;
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+}
+
+.wb-clock-hand-hour {
+  position: absolute;
+  left: 50%;
+  bottom: 50%;
+  width: 2.5px;
+  height: 21px;
+  margin-left: -1.25px;
+  border-radius: 2px;
+  background: #ffffff;
+  transform-origin: bottom center;
+}
+
+.wb-clock-hand-min {
+  position: absolute;
+  left: 50%;
+  bottom: 50%;
+  width: 1.5px;
+  height: 28px;
+  margin-left: -0.75px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.45);
+  transform-origin: bottom center;
+}
+
+.wb-clock-pin {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin: -2.5px 0 0 -2.5px;
+  border-radius: 50%;
+  background: #e53935;
+}
+
+/* Cell 6: Top App */
+.wb-satin-sheen {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0) 20%,
+    rgba(255, 255, 255, 0.055) 48%,
+    rgba(255, 255, 255, 0) 76%
+  );
+  pointer-events: none;
+}
+
+.wb-top-app-icon {
+  position: absolute;
+  top: 16px;
+  right: 18px;
+  width: 48px;
+  height: 48px;
+  border-radius: 11px;
+  object-fit: contain;
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.65));
+  pointer-events: none;
+}
+
+.wb-top-app-fallback {
+  position: absolute;
+  top: 16px;
+  right: 18px;
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  background: linear-gradient(145deg, #272731 0%, #131319 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.86);
+  pointer-events: none;
+}
+
+/* Cell 7: Center Hero */
+.wb-hero-ribbon {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 0.15) 10%, rgba(0, 0, 0, 0.55) 100%),
+    linear-gradient(
+      132deg,
+      #1a0305 0%,
+      #b51822 18%,
+      #f24646 27%,
+      #140204 39%,
+      #cf1e28 54%,
+      #ff5d58 64%,
+      #160204 77%,
+      #9c141d 90%,
+      #120203 100%
+    );
+  pointer-events: none;
+}
+
+.wb-hero-content {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.wb-hero-logo {
+  width: 48px;
+  height: 48px;
+  color: #ffffff;
+  filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.5));
+}
+
+.wb-hero-title {
+  display: flex;
+  flex-direction: column;
+  font-size: 28px;
+  line-height: 30px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: #ffffff;
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+}
+
+.wb-hero-pill {
+  margin-top: 2px;
+  padding: 3px 14px;
+  border-radius: 999px;
+  background: rgba(14, 9, 11, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+/* Cell 8: Most Productive Day Keycap Grid */
+.wb-key-grid {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  display: grid;
+  grid-template-columns: repeat(7, 22px);
+  gap: 4px;
+  pointer-events: none;
+}
+
+.wb-key-cap {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  color: transparent;
+}
+
+.wb-key-cap.lit {
+  background: linear-gradient(180deg, #2d2d37 0%, #1c1c23 100%);
+  border-color: rgba(255, 255, 255, 0.3);
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+}
+
+/* Cell 9: Apps Used Icon Collage */
+.wb-icon-collage {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  right: 10px;
+  height: 54px;
+  pointer-events: none;
+}
+
+.wb-collage-img {
+  position: absolute;
+  border-radius: 9px;
+  object-fit: contain;
+  filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.55));
+}
+
+.wb-collage-img.c0 { width: 38px; height: 38px; left: 32px; top: 8px; z-index: 3; }
+.wb-collage-img.c1 { width: 28px; height: 28px; left: 76px; top: 2px; z-index: 2; opacity: 0.85; }
+.wb-collage-img.c2 { width: 24px; height: 24px; left: 4px; top: 18px; z-index: 1; opacity: 0.65; }
+
+/* Cell 10: Busiest Month 12-bar Sparkline */
+.wb-month-bars {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  right: 14px;
+  height: 46px;
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  align-items: end;
+  gap: 3px;
+  pointer-events: none;
+}
+
+.wb-month-bar {
+  width: 100%;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.wb-month-bar.peak {
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.45);
+}
+
+/* Cell 11: Actions a Day Cadence Dial */
+.wb-dial {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 35%, #23232c 0%, #101015 80%);
+  border: 1.5px solid rgba(255, 255, 255, 0.16);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.wb-dial-crown {
+  position: absolute;
+  top: -6px;
+  width: 14px;
+  height: 5px;
+  border-radius: 3px;
+  background: #2c2c36;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.wb-dial-face {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+/* Cell 12: Aliases / Streak Tag */
+.wb-tag-badge {
+  position: absolute;
+  top: 10px;
+  right: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+
+.wb-tag-clip {
+  width: 12px;
+  height: 9px;
+  border-radius: 3px 3px 0 0;
+  background: #2b2b35;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-bottom: none;
+}
+
+.wb-tag-card {
+  width: 34px;
+  height: 42px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, #1d1d25 0%, #101015 100%);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow: 0 8px 16px rgba(0, 0, 0, 0.55);
+}
+
+/* Cell 13: Archetype */
+.wb-archetype-art {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+}
+
+.wrapped-archetype-svg {
+  width: 104px;
+  height: 68px;
+  filter: drop-shadow(0 10px 22px rgba(0, 0, 0, 0.65));
+}
+
+.wb-archetype-desc {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 15px;
+  margin-top: 2px;
 }
 
 .stats-kpi-grid {

@@ -1527,7 +1527,66 @@ impl BeckDaemon {
     }
 
     pub fn get_usage_stats(&self, year: Option<i32>) -> Result<UsageStatsReport> {
-        self.db.get_usage_stats(year)
+        use base64::Engine as _;
+
+        let mut report = self.db.get_usage_stats(year)?;
+
+        // Enrich top apps with resolved icon paths & inline base64 data URIs for the top 6
+        // so both live Wrapped cards and CORS-free 2x PNG canvas export render crisp app icons.
+        {
+            let apps = self.apps.read();
+            for (idx, stat) in report.top_apps.iter_mut().enumerate() {
+                let raw_id = stat.id.strip_prefix("app:").unwrap_or(&stat.id);
+                let matched = apps
+                    .iter()
+                    .find(|a| a.id == raw_id || a.bundle_id.as_deref() == Some(raw_id))
+                    .or_else(|| {
+                        apps.iter()
+                            .find(|a| a.name.eq_ignore_ascii_case(&stat.title))
+                    });
+                if let Some(app) = matched
+                    && let Some(ref icon_path) = app.icon_path
+                {
+                    stat.icon_path = Some(icon_path.to_string_lossy().to_string());
+                    if idx < 6
+                        && let Ok(bytes) = std::fs::read(icon_path)
+                        && !bytes.is_empty()
+                    {
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+                        stat.icon_data_uri = Some(format!("data:image/png;base64,{b64}"));
+                    }
+                }
+            }
+        }
+
+        // Include configured quicklink/snippet/prompt/script aliases alongside pinned DB aliases.
+        {
+            let ws = self.workspace.read();
+            let config_aliases = ws
+                .config
+                .quicklinks
+                .iter()
+                .filter(|q| q.alias.as_deref().is_some_and(|s| !s.trim().is_empty()))
+                .count()
+                + ws.snippets
+                    .iter()
+                    .filter(|s| {
+                        s.alias.as_deref().is_some_and(|v| !v.trim().is_empty())
+                            || s.keyword.as_deref().is_some_and(|v| !v.trim().is_empty())
+                    })
+                    .count()
+                + ws.prompts
+                    .iter()
+                    .filter(|p| p.alias.as_deref().is_some_and(|v| !v.trim().is_empty()))
+                    .count()
+                + ws.scripts
+                    .iter()
+                    .filter(|s| s.alias.as_deref().is_some_and(|v| !v.trim().is_empty()))
+                    .count();
+            report.aliases_count += config_aliases as u64;
+        }
+
+        Ok(report)
     }
 
     pub fn export_usage_stats(&self, year: Option<i32>) -> Result<String> {
@@ -1536,6 +1595,34 @@ impl BeckDaemon {
             .unwrap_or_else(|| "all-time".to_string());
         let out_path = self.paths.state_dir.join(format!("wrapped-{label}.json"));
         self.db.export_usage_stats_json(year, &out_path)?;
+        let path_str = out_path.to_string_lossy().to_string();
+        let _ = self.platform.write_clipboard_text(&path_str);
+        Ok(path_str)
+    }
+
+    pub fn export_wrapped_png(&self, year: Option<i32>, png_base64: &str) -> Result<String> {
+        use base64::Engine as _;
+
+        let label = year
+            .map(|y| y.to_string())
+            .unwrap_or_else(|| "all-time".to_string());
+        let clean = png_base64
+            .trim()
+            .strip_prefix("data:image/png;base64,")
+            .unwrap_or(png_base64.trim());
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(clean)
+            .map_err(|e| anyhow::anyhow!("invalid wrapped PNG payload: {e}"))?;
+        if bytes.len() < 8 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+            anyhow::bail!("decoded payload is not a valid PNG image");
+        }
+        let target_dir = std::env::var_os("HOME")
+            .map(|h| std::path::PathBuf::from(h).join("Desktop"))
+            .filter(|d| d.exists())
+            .unwrap_or_else(|| self.paths.state_dir.clone());
+        std::fs::create_dir_all(&target_dir)?;
+        let out_path = target_dir.join(format!("beck-wrapped-{label}.png"));
+        std::fs::write(&out_path, bytes)?;
         let path_str = out_path.to_string_lossy().to_string();
         let _ = self.platform.write_clipboard_text(&path_str);
         Ok(path_str)

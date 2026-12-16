@@ -22,7 +22,7 @@ import {
   createDebouncer,
   isImeComposing,
 } from './lib/ui';
-import { localizeProjectedItem, setLanguagePref, t } from './lib/i18n';
+import { locale, localizeProjectedItem, setLanguagePref, t } from './lib/i18n';
 import type {
   CalcResult,
   ExecuteResponse,
@@ -53,8 +53,9 @@ import { ActionPopover } from './components/ActionPopover';
 import { FooterBar } from './components/FooterBar';
 import { SettingsView } from './components/SettingsView';
 import { ONBOARDING_STEP_COUNT, OnboardingView } from './components/OnboardingView';
-import { StatsView } from './components/StatsView';
+import { StatsView, type StatsTab } from './components/StatsView';
 import { UninstallView } from './components/UninstallView';
+import { renderWrappedPosterPng } from './lib/wrapped';
 import { useAutoUpdate } from './state/useAutoUpdate';
 
 const LAYOUT_METRICS = {
@@ -146,6 +147,8 @@ export default function App() {
 
   // Local Stats & Wrapped view state
   const [statsYear, setStatsYear] = createSignal<number | null>(new Date().getFullYear());
+  const [statsTab, setStatsTab] = createSignal<StatsTab>('wrapped');
+  const [exportingWrappedPng, setExportingWrappedPng] = createSignal(false);
   const [statsReport, setStatsReport] = createSignal<UsageStatsReport | null>(null);
 
   // Uninstall Applications view state
@@ -295,6 +298,13 @@ export default function App() {
   });
 
   createEffect(() => {
+    if (mode() === 'stats' && statsTab() === 'wrapped') {
+      const key = 'wrapped:980x636';
+      if (key === lastResizedKey) return;
+      lastResizedKey = key;
+      void api.setPanelCustomSize(980, 636);
+      return;
+    }
     const layout = normalizeLayoutSize(settings().layout_size);
     const h = desiredHeight();
     const key = `${layout}:${h}`;
@@ -818,6 +828,21 @@ export default function App() {
       showFeedback(t().feedback.exportedStats(path.split('/').pop() ?? path));
     } catch (err) {
       showFeedback(String(err), true);
+    }
+  };
+
+  const handleExportWrappedPng = async () => {
+    const rep = statsReport();
+    if (!rep || exportingWrappedPng()) return;
+    setExportingWrappedPng(true);
+    try {
+      const dataUrl = await renderWrappedPosterPng(rep, locale() === 'zh');
+      const path = await api.exportWrappedPng(statsYear(), dataUrl);
+      showFeedback(t().feedback.exportedStats(path.split('/').pop() ?? path));
+    } catch (err) {
+      showFeedback(String(err), true);
+    } finally {
+      setExportingWrappedPng(false);
     }
   };
 
@@ -2199,7 +2224,11 @@ export default function App() {
           <StatsView
             report={statsReport()}
             selectedYear={statsYear()}
+            activeTab={statsTab()}
+            exportingPng={exportingWrappedPng()}
+            onTabChange={setStatsTab}
             onYearChange={(yr) => void openStatsView(yr)}
+            onExportPng={() => void handleExportWrappedPng()}
             onExportJson={() => void handleExportStats()}
           />
         </Show>
