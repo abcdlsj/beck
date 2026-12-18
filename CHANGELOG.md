@@ -78,3 +78,13 @@ Beck 0.4.13 fixes CJK text sizing inside AI response inline code, aligns quick-s
 - **Shortcut keycap alignment:** slot badges (`⇥ N`) and keycap tokens now consistently use the system sans-serif stack (`SF Pro Text` / `-apple-system`) to avoid monospace symbol fallback misalignment.
 - **Resilient config reload:** malformed `config.toml` files now fall back cleanly to defaults and emit a reload error instead of breaking startup or settings reloads.
 
+## [0.4.14] - 2026-12-18
+
+Beck 0.4.14 adds the Beck 2026 Wrapped telemetry poster with PNG export and hardens macOS panel Space recovery so summoning Beck after long uptime or sleep/wake always lands on your active Space.
+
+### Added
+- **Beck 2026 Wrapped:** obsidian-satin bento telemetry poster covering shortcuts, summon flow, keystroke cadence, late-night & peak day stats, and one-click PNG export.
+
+### Fixed
+- **Stale Space panel recovery:** self-heals SkyLight stale-Space bindings when presenting the palette after sleep/wake or Space churn so the panel never gets stranded off-Space.
+
