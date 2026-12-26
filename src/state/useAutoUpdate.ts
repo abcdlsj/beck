@@ -27,6 +27,10 @@ export function useAutoUpdate(options: UseAutoUpdateOptions) {
   const [flushing, setFlushing] = createSignal(false);
 
   let clickedAt: number | null = null;
+  // The download command replies with the status from when it started, and
+  // progress events can arrive before that reply. Applying it after them would
+  // pull the pill back to 0% (or back to "downloading" after it finished).
+  let statusEvents = 0;
   let lastInputAt = 0;
   let committing = false;
   let lastErr: string | undefined;
@@ -57,6 +61,7 @@ export function useAutoUpdate(options: UseAutoUpdateOptions) {
 
     const handleUpdate = (next: UpdateStatus) => {
       if (!active) return;
+      statusEvents += 1;
       setStatus(next);
 
       if (next.state === 'error' && next.error && next.error !== lastErr) {
@@ -134,8 +139,9 @@ export function useAutoUpdate(options: UseAutoUpdateOptions) {
 
     clickedAt = Date.now();
     try {
+      const events = statusEvents;
       const next = await api.updaterDownloadUpdate();
-      setStatus(next);
+      if (statusEvents === events) setStatus(next);
     } catch (err) {
       clickedAt = null;
       options.onFeedback?.(`Update failed: ${String(err)}`, true);
