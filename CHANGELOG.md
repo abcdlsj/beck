@@ -88,3 +88,11 @@ Beck 0.4.14 adds the Beck 2026 Wrapped telemetry poster with PNG export and hard
 ### Fixed
 - **Stale Space panel recovery:** self-heals SkyLight stale-Space bindings when presenting the palette after sleep/wake or Space churn so the panel never gets stranded off-Space.
 
+
+## [0.4.15] - 2026-12-26
+
+Beck 0.4.15 keeps the highlight on the same item when the list reorders, and stops the update pill from being pulled back to 0% after an update starts.
+
+### Fixed
+- **Selection after list refresh:** pinning an item with `⌘P` in the clipboard view (or a new copy arriving) no longer leaves the highlight on the old row; the selection follows the item, falling back to the row only when the item is gone (for example a process that exited).
+- **Update progress:** the download command's reply arriving late no longer resets the progress bar to 0%.
