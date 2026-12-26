@@ -356,15 +356,21 @@ export default function App() {
   ) => {
     const seq = ++splitQuerySeq;
     const prevIdx = splitIdx();
+    const prevId = splitItems()[prevIdx]?.id;
     const kindFilter =
       source === 'clipboard' ? (kindFilterOverride ?? clipFilter()) : null;
     try {
       const items = await api.querySplitItems(source, q, kindFilter);
       if (seq !== splitQuerySeq) return;
       setSplitItems(items);
+      // Follow the selected item when it moves (pinning sorts it to the top);
+      // fall back to the same row only when it is gone, e.g. a killed process.
+      const movedTo = prevId === undefined ? -1 : items.findIndex((item) => item.id === prevId);
       const nextIdx =
         preserveSelection && items.length > 0
-          ? Math.min(prevIdx, items.length - 1)
+          ? movedTo >= 0
+            ? movedTo
+            : Math.min(prevIdx, items.length - 1)
           : 0;
       setSplitIdx(nextIdx);
       if (!items[nextIdx]) {
