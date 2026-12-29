@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
 import type {
+  AccountStatus,
   SettingsPatch,
   SettingsSnapshot,
   SyncConfigPatch,
@@ -7,6 +8,7 @@ import type {
   SystemPermissionsStatus,
   UpdateStatus,
 } from '../types/ipc';
+import { api } from '../lib/tauri';
 import { createScrollIndicator, isImeComposing } from '../lib/ui';
 import {
   formatHeldModifiers,
@@ -19,6 +21,7 @@ import { UpdatePill } from './UpdatePill';
 interface SettingsViewProps {
   settings: SettingsSnapshot;
   syncStatus: SyncStatusSnapshot | null;
+  accountStatus: AccountStatus | null;
   permissions: SystemPermissionsStatus;
   updateStatus?: UpdateStatus;
   onUpdate: (patch: SettingsPatch) => void;
@@ -26,6 +29,8 @@ interface SettingsViewProps {
   onSaveS3Credentials: (accessKey: string, secretKey: string) => Promise<void>;
   onSetupPassphrase: (passphrase: string) => Promise<void>;
   onTriggerSync: () => void;
+  onAccountStatusChange: (status: AccountStatus) => void;
+  onFeedback: (msg: string, isError?: boolean) => void;
   onOpenConfigFile: () => void;
   onCopyConfigPath: () => void;
   onRequestAccessibility: () => void;
@@ -67,6 +72,27 @@ export function SettingsView(props: SettingsViewProps) {
   const [s3SecretKey, setS3SecretKey] = createSignal('');
   const [syncPassphrase, setSyncPassphrase] = createSignal('');
   const [syncBusy, setSyncBusy] = createSignal(false);
+  const [showAccountConnect, setShowAccountConnect] = createSignal(false);
+  const [accountServerUrl, setAccountServerUrl] = createSignal('');
+  const [showRecoveryLogin, setShowRecoveryLogin] = createSignal(false);
+  const [recoveryHandle, setRecoveryHandle] = createSignal('');
+  const [recoveryKeyInput, setRecoveryKeyInput] = createSignal('');
+  const [vaultUnlockKey, setVaultUnlockKey] = createSignal('');
+  const [accountBusy, setAccountBusy] = createSignal(false);
+
+  const runAccountOp = async (fn: () => Promise<AccountStatus>, successMsg?: string) => {
+    if (accountBusy()) return;
+    setAccountBusy(true);
+    try {
+      const next = await fn();
+      props.onAccountStatusChange(next);
+      if (successMsg) props.onFeedback(successMsg);
+    } catch (err) {
+      props.onFeedback(String(err), true);
+    } finally {
+      setAccountBusy(false);
+    }
+  };
 
   let stageEl: HTMLDivElement | undefined;
   let recorderBtnEl: HTMLButtonElement | undefined;
@@ -762,6 +788,399 @@ export function SettingsView(props: SettingsViewProps) {
             </Show>
           </>
         )}
+      </Show>
+
+      <Show
+        when={props.accountStatus?.configured || showAccountConnect()}
+        fallback={
+          <Show when={props.accountStatus !== null}>
+            <div class="account-footer-bar">
+              <button
+                type="button"
+                class="account-footer-trigger"
+                onClick={() => {
+                  setAccountServerUrl(props.accountStatus?.serverUrl ?? '');
+                  setShowAccountConnect(true);
+                }}
+              >
+                {t().settings.accountConnectTrigger}
+              </button>
+            </div>
+          </Show>
+        }
+      >
+        <div class="settings-section-head">
+          <span>{t().settings.accountSectionTitle}</span>
+          <span class="settings-device-tag">
+            {t().settings.accountNamespaceTag(props.accountStatus?.namespace || 'default')}
+          </span>
+        </div>
+
+        <Show
+          when={props.accountStatus?.configured ? props.accountStatus : null}
+          fallback={
+            <div class="sync-config-panel">
+              <div class="sync-secret-row">
+                <input
+                  type="text"
+                  class="settings-sync-input"
+                  value={accountServerUrl()}
+                  onInput={(e) => setAccountServerUrl(e.currentTarget.value)}
+                  placeholder={t().settings.accountServerPh}
+                />
+                <button
+                  type="button"
+                  class="settings-action-btn"
+                  disabled={accountBusy() || !accountServerUrl().trim()}
+                  onClick={() => {
+                    const url = accountServerUrl().trim();
+                    void runAccountOp(
+                      async () => {
+                        const res = await api.accountConnectServer(url);
+                        setShowAccountConnect(false);
+                        return res;
+                      },
+                      t().settings.accountConnectedFeedback,
+                    );
+                  }}
+                >
+                  {t().settings.accountConnectBtn}
+                </button>
+                <button
+                  type="button"
+                  class="settings-action-btn"
+                  disabled={accountBusy()}
+                  onClick={() => setShowAccountConnect(false)}
+                >
+                  {t().settings.accountCancelBtn}
+                </button>
+              </div>
+            </div>
+          }
+        >
+          {(acct) => (
+            <>
+              <div class="settings-row">
+                <div class="settings-meta">
+                  <div class="settings-label">
+                    {t().settings.accountServerLabel}
+                    <span class="sync-pill">{acct().serverUrl}</span>
+                  </div>
+                  <Show when={acct().lastError}>
+                    <div class="settings-desc settings-desc-error">{acct().lastError}</div>
+                  </Show>
+                </div>
+                <div class="account-btn-group">
+                  <button
+                    type="button"
+                    class="settings-action-btn"
+                    disabled={accountBusy()}
+                    onClick={() => void runAccountOp(() => api.accountRefreshStatus())}
+                  >
+                    {t().settings.accountRefreshBtn}
+                  </button>
+                  <button
+                    type="button"
+                    class="settings-action-btn"
+                    disabled={accountBusy()}
+                    onClick={() =>
+                      void runAccountOp(
+                        async () => {
+                          const res = await api.accountDisconnectServer();
+                          setShowAccountConnect(false);
+                          return res;
+                        },
+                        t().settings.accountDisconnectedFeedback,
+                      )
+                    }
+                  >
+                    {t().settings.accountDisconnectBtn}
+                  </button>
+                </div>
+              </div>
+
+              <Show
+                when={acct().signedIn}
+                fallback={
+                  <>
+                    <div class="settings-row">
+                      <div class="settings-meta">
+                        <div class="settings-label">{t().settings.accountSignInLabel}</div>
+                        <div class="settings-desc">{t().settings.accountSignInDesc}</div>
+                      </div>
+                      <div class="account-btn-group">
+                        <button
+                          type="button"
+                          class="settings-action-btn"
+                          disabled={accountBusy()}
+                          onClick={() => {
+                            if (accountBusy()) return;
+                            setAccountBusy(true);
+                            void api
+                              .accountStartBrowserSignIn()
+                              .then(() => api.accountGetStatus())
+                              .then((s) => props.onAccountStatusChange(s))
+                              .catch((err) => props.onFeedback(String(err), true))
+                              .finally(() => setAccountBusy(false));
+                          }}
+                        >
+                          {t().settings.accountBrowserBtn}
+                        </button>
+                        <button
+                          type="button"
+                          class="settings-action-btn"
+                          disabled={accountBusy()}
+                          onClick={() =>
+                            void runAccountOp(async () => {
+                              await api.accountStartDeviceSignIn();
+                              return api.accountGetStatus();
+                            })
+                          }
+                        >
+                          {t().settings.accountDeviceBtn}
+                        </button>
+                        <button
+                          type="button"
+                          class="settings-action-btn"
+                          disabled={accountBusy()}
+                          onClick={() => setShowRecoveryLogin((v) => !v)}
+                        >
+                          {t().settings.accountRecoveryToggleBtn}
+                        </button>
+                      </div>
+                    </div>
+
+                    <Show when={acct().pendingDevice}>
+                      {(flow) => (
+                        <div class="sync-config-panel">
+                          <div class="account-device-card">
+                            <Show when={flow().qrSvg}>
+                              <img
+                                class="account-qr-img"
+                                src={`data:image/svg+xml;utf8,${encodeURIComponent(flow().qrSvg)}`}
+                                alt="QR"
+                              />
+                            </Show>
+                            <div class="account-device-info">
+                              <div class="settings-desc">{t().settings.accountPendingDeviceTitle}</div>
+                              <div class="account-code-mono">{flow().userCode}</div>
+                              <div class="account-btn-group">
+                                <button
+                                  type="button"
+                                  class="settings-action-btn"
+                                  onClick={() =>
+                                    void api
+                                      .openExternalUrl(
+                                        flow().verificationUriComplete || flow().verificationUri,
+                                      )
+                                      .catch((err) => props.onFeedback(String(err), true))
+                                  }
+                                >
+                                  {t().settings.accountOpenVerifyBtn}
+                                </button>
+                                <button
+                                  type="button"
+                                  class="settings-action-btn"
+                                  disabled={accountBusy()}
+                                  onClick={() =>
+                                    void runAccountOp(() => api.accountCancelDeviceSignIn())
+                                  }
+                                >
+                                  {t().settings.accountCancelBtn}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </Show>
+
+                    <Show when={showRecoveryLogin()}>
+                      <div class="sync-config-panel">
+                        <div class="sync-grid-2">
+                          <input
+                            type="text"
+                            class="settings-sync-input"
+                            value={recoveryHandle()}
+                            onInput={(e) => setRecoveryHandle(e.currentTarget.value)}
+                            placeholder={t().settings.accountHandlePh}
+                          />
+                          <input
+                            type="password"
+                            class="settings-sync-input"
+                            value={recoveryKeyInput()}
+                            onInput={(e) => setRecoveryKeyInput(e.currentTarget.value)}
+                            placeholder={t().settings.accountRecoveryPh}
+                          />
+                        </div>
+                        <div class="sync-secret-row">
+                          <button
+                            type="button"
+                            class="settings-action-btn"
+                            disabled={
+                              accountBusy() || !recoveryHandle().trim() || !recoveryKeyInput().trim()
+                            }
+                            onClick={() =>
+                              void runAccountOp(async () => {
+                                const res = await api.accountLoginWithRecoveryKey(
+                                  recoveryHandle().trim(),
+                                  recoveryKeyInput().trim(),
+                                );
+                                setRecoveryKeyInput('');
+                                setShowRecoveryLogin(false);
+                                return res;
+                              })
+                            }
+                          >
+                            {t().settings.accountRecoveryLoginBtn}
+                          </button>
+                        </div>
+                      </div>
+                    </Show>
+                  </>
+                }
+              >
+                <div class="settings-row">
+                  <div class="settings-meta">
+                    <div class="settings-label">
+                      {acct().user
+                        ? t().settings.accountSignedInAs(
+                            acct().user!.displayName || acct().user!.handle,
+                            acct().user!.handle,
+                          )
+                        : acct().deviceName}
+                      <span class={`sync-pill ${acct().vaultUnlocked ? 'ready' : ''}`}>
+                        {acct().vaultUnlocked
+                          ? t().settings.accountVaultUnlocked
+                          : acct().vaultInitialized
+                            ? t().settings.accountVaultLocked
+                            : t().settings.accountVaultPending}
+                      </span>
+                    </div>
+                    <div class="settings-desc">
+                      {t().settings.accountSyncMeta(
+                        acct().revision,
+                        acct().lastSyncAt || t().common.never,
+                      )}
+                    </div>
+                  </div>
+                  <div class="account-btn-group">
+                    <button
+                      type="button"
+                      class="settings-action-btn"
+                      disabled={accountBusy() || !acct().vaultUnlocked || acct().syncPaused}
+                      onClick={() =>
+                        void runAccountOp(
+                          () => api.accountSyncNow(),
+                          t().settings.accountSyncedFeedback,
+                        )
+                      }
+                    >
+                      {t().settings.accountSyncNowBtn}
+                    </button>
+                    <button
+                      type="button"
+                      class="settings-action-btn"
+                      disabled={accountBusy()}
+                      onClick={() =>
+                        void runAccountOp(() => api.accountSetSyncPaused(!acct().syncPaused))
+                      }
+                    >
+                      {acct().syncPaused
+                        ? t().settings.accountResumeBtn
+                        : t().settings.accountPauseBtn}
+                    </button>
+                    <button
+                      type="button"
+                      class="settings-action-btn"
+                      disabled={accountBusy()}
+                      onClick={() =>
+                        void runAccountOp(
+                          () => api.accountSignOut(),
+                          t().settings.accountSignedOutFeedback,
+                        )
+                      }
+                    >
+                      {t().settings.accountSignOutBtn}
+                    </button>
+                  </div>
+                </div>
+
+                <Show when={!acct().vaultUnlocked}>
+                  <div class="sync-config-panel">
+                    <div class="sync-secret-row">
+                      <input
+                        type="password"
+                        class="settings-sync-input"
+                        value={vaultUnlockKey()}
+                        onInput={(e) => setVaultUnlockKey(e.currentTarget.value)}
+                        placeholder={t().settings.accountRecoveryPh}
+                      />
+                      <button
+                        type="button"
+                        class="settings-action-btn"
+                        disabled={accountBusy() || !vaultUnlockKey().trim()}
+                        onClick={() =>
+                          void runAccountOp(async () => {
+                            const res = await api.accountUnlockWithRecoveryKey(
+                              vaultUnlockKey().trim(),
+                            );
+                            setVaultUnlockKey('');
+                            return res;
+                          })
+                        }
+                      >
+                        {t().settings.accountUnlockBtn}
+                      </button>
+                    </div>
+                  </div>
+                </Show>
+
+                <Show when={acct().sessions.length > 0}>
+                  <div class="settings-row">
+                    <div class="settings-meta">
+                      <div class="settings-label">{t().settings.accountSessionsLabel}</div>
+                    </div>
+                  </div>
+                  <div class="account-sessions-list">
+                    <For each={acct().sessions}>
+                      {(sess) => (
+                        <div class="account-session-row">
+                          <div class="account-session-meta">
+                            <span class="account-session-name">
+                              {sess.deviceName || sess.deviceId}
+                              <Show when={sess.current}>
+                                <span class="sync-pill ready">
+                                  {t().settings.accountCurrentDevice}
+                                </span>
+                              </Show>
+                            </span>
+                            <span class="account-session-sub">
+                              {sess.platform}
+                              {sess.ip ? ` · ${sess.ip}` : ''}
+                            </span>
+                          </div>
+                          <Show when={!sess.current}>
+                            <button
+                              type="button"
+                              class="settings-action-btn"
+                              disabled={accountBusy()}
+                              onClick={() =>
+                                void runAccountOp(() => api.accountRevokeSession(sess.id))
+                              }
+                            >
+                              {t().settings.accountRevokeBtn}
+                            </button>
+                          </Show>
+                        </div>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </Show>
+            </>
+          )}
+        </Show>
       </Show>
     </div>
   );

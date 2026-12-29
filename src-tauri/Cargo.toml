@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 beck-core.workspace = true
 beck-platform.workspace = true
 beck-sync.workspace = true
+id-client = { path = "../crates/id-client" }
 tauri = { version = "2", features = ["macos-private-api", "protocol-asset"] }
 anyhow.workspace = true
 serde.workspace = true
@@ -29,5 +30,7 @@ ed25519-dalek.workspace = true
 sha2.workspace = true
 reqwest.workspace = true
 futures-util.workspace = true
+toml.workspace = true
+url.workspace = true
 uuid.workspace = true
 percent-encoding.workspace = true

@@ -384,3 +384,56 @@ export interface UpdateHandoffPayload {
   window?: WindowGeometry;
   app_state: Record<string, unknown>;
 }
+
+export interface AccountUser {
+  id: string;
+  email: string;
+  handle: string;
+  displayName: string;
+  plan: string;
+  isOwner: boolean;
+  status: string;
+}
+
+export interface AccountSession {
+  id: string;
+  deviceId: string;
+  deviceName: string;
+  platform: string;
+  ip: string;
+  createdAt: string;
+  lastUsedAt: string;
+  current: boolean;
+}
+
+export interface PendingDeviceFlow {
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  verificationUriComplete: string;
+  qrSvg: string;
+  expiresAtMs: number;
+  intervalSecs: number;
+}
+
+export interface AccountStatus {
+  configured: boolean;
+  serverUrl: string;
+  appId: string;
+  namespace: string;
+  signedIn: boolean;
+  vaultUnlocked: boolean;
+  vaultInitialized: boolean;
+  syncPaused: boolean;
+  includeSecrets: boolean;
+  syncing: boolean;
+  pendingSync: boolean;
+  revision: number;
+  lastSyncAt: string;
+  lastError: string;
+  deviceId: string;
+  deviceName: string;
+  user: AccountUser | null;
+  pendingDevice: PendingDeviceFlow | null;
+  sessions: AccountSession[];
+}

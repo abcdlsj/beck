@@ -1,10 +1,12 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
+  AccountStatus,
   BootstrapState,
   ExecuteResponse,
   FooterFeedbackEvent,
   HiddenResetPayload,
+  PendingDeviceFlow,
   RootQueryResponse,
   SecondaryAction,
   SettingsPatch,
@@ -141,6 +143,24 @@ export const api = {
   openKeyboardShortcutsSettings: () => invoke<void>('open_keyboard_shortcuts_settings'),
   openLoginItemsSettings: () => invoke<void>('open_login_items_settings'),
   completeOnboarding: () => invoke<void>('complete_onboarding'),
+  accountGetStatus: () => invoke<AccountStatus>('account_get_status'),
+  accountConnectServer: (serverUrl: string) =>
+    invoke<AccountStatus>('account_connect_server', { serverUrl }),
+  accountDisconnectServer: () => invoke<AccountStatus>('account_disconnect_server'),
+  accountSignOut: () => invoke<AccountStatus>('account_sign_out'),
+  accountStartBrowserSignIn: () => invoke<string>('account_start_browser_sign_in'),
+  accountStartDeviceSignIn: () => invoke<PendingDeviceFlow>('account_start_device_sign_in'),
+  accountCancelDeviceSignIn: () => invoke<AccountStatus>('account_cancel_device_sign_in'),
+  accountLoginWithRecoveryKey: (handle: string, recoveryKey: string) =>
+    invoke<AccountStatus>('account_login_with_recovery_key', { handle, recoveryKey }),
+  accountUnlockWithRecoveryKey: (recoveryKey: string) =>
+    invoke<AccountStatus>('account_unlock_with_recovery_key', { recoveryKey }),
+  accountRefreshStatus: () => invoke<AccountStatus>('account_refresh_status'),
+  accountRevokeSession: (sessionId: string) =>
+    invoke<AccountStatus>('account_revoke_session', { sessionId }),
+  accountSetSyncPaused: (paused: boolean) =>
+    invoke<AccountStatus>('account_set_sync_paused', { paused }),
+  accountSyncNow: () => invoke<AccountStatus>('account_sync_now'),
 };
 
 export function onUpdaterStatus(cb: (status: UpdateStatus) => void): Promise<UnlistenFn> {
@@ -169,4 +189,12 @@ export function onCatalogUpdated(cb: () => void): Promise<UnlistenFn> {
 
 export function onClipboardUpdated(cb: () => void): Promise<UnlistenFn> {
   return listen('beck:clipboard-updated', () => cb());
+}
+
+export function onAccountStatus(cb: (status: AccountStatus) => void): Promise<UnlistenFn> {
+  return listen<AccountStatus>('beck://account-status', (ev) => cb(ev.payload));
+}
+
+export function onAccountSyncApplied(cb: (changed: boolean) => void): Promise<UnlistenFn> {
+  return listen<boolean>('beck://account-sync-applied', (ev) => cb(ev.payload));
 }

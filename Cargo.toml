@@ -4,6 +4,7 @@ members = [
     "crates/beck-core",
     "crates/beck-platform",
     "crates/beck-sync",
+    "crates/id-client",
     "src-tauri",
 ]
 

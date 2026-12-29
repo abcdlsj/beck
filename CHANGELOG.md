@@ -96,3 +96,8 @@ Beck 0.4.15 keeps the highlight on the same item when the list reorders, and sto
 ### Fixed
 - **Selection after list refresh:** pinning an item with `⌘P` in the clipboard view (or a new copy arriving) no longer leaves the highlight on the old row; the selection follows the item, falling back to the row only when the item is gone (for example a process that exited).
 - **Update progress:** the download command's reply arriving late no longer resets the progress bar to 0%.
+
+## [Unreleased]
+
+### Added
+- **Optional ID Account & Encrypted Sync (`beck/default`):** added reusable `crates/id-client`, `beck://` custom URL scheme callback handling (`Info.plist`, Windows `HKCU` registration, startup & `RunEvent::Opened`), LWW end-to-end encrypted sync for portable `config.toml` sections (`general`, `clipboard`, `ai`, `quicklinks`) and custom workspace files under `snippets/`, `prompts/`, and `scripts/` (explicitly excluding `local.toml`, `state.db`, `blobs/`, and caches), plus a pure-local default monochrome Account UI triggered via the Settings footer (`Connect server…`).

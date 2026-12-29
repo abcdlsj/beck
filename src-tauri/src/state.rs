@@ -325,6 +325,7 @@ pub struct BeckDaemon {
     pub db: Arc<StateDb>,
     pub rt: tokio::runtime::Handle,
     pub updater: Arc<crate::updater::UpdateManager>,
+    pub account: Arc<crate::account::BeckAccount>,
     pub workspace: RwLock<LoadedWorkspaceConfig>,
     config_load_error: Mutex<Option<String>>,
     pub rates: RwLock<ExchangeRates>,
@@ -412,12 +413,15 @@ impl BeckDaemon {
             paths.cache_dir.clone(),
             rt.clone(),
         ));
+        let account =
+            crate::account::BeckAccount::init(&paths).map_err(|e| anyhow::anyhow!(e))?;
         let daemon = Arc::new(Self {
             paths,
             platform,
             db,
             rt: rt.clone(),
             updater,
+            account,
             workspace: RwLock::new(loaded),
             config_load_error: Mutex::new(config_load_error),
             rates: RwLock::new(rates),
@@ -465,6 +469,7 @@ impl BeckDaemon {
             _event_tap: Mutex::new(None),
         });
 
+        daemon.account.bind_daemon(&daemon);
         daemon.rebuild_catalog();
         Ok(daemon)
     }
@@ -3084,6 +3089,10 @@ impl BeckDaemon {
         self.workspace.read().config.sync.effective_mode()
     }
 
+    pub fn app_handle_clone(&self) -> Option<AppHandle> {
+        self.app_handle.read().clone()
+    }
+
     pub fn suppress_config_watcher(&self, duration_ms: u64) {
         self.config_watcher_suppressor
             .extend_cooldown_ms(duration_ms);
@@ -3099,6 +3108,7 @@ impl BeckDaemon {
             SyncMode::S3 => self.schedule_s3_push(),
             SyncMode::Off => {}
         }
+        self.account.notify_local_change_if_configured();
     }
 
     pub fn invalidate_s3_engine(&self) {

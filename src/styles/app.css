@@ -1685,6 +1685,107 @@
   border-color: var(--text-secondary);
 }
 
+.account-footer-bar {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--divider);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.account-footer-trigger {
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  color: var(--text-tertiary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sub);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out-quint);
+}
+
+.account-footer-trigger:hover {
+  color: var(--text-primary);
+}
+
+.account-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.account-device-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--surface-slot);
+  border: 0.5px solid var(--border-keycap);
+}
+
+.account-qr-img {
+  width: 96px;
+  height: 96px;
+  border-radius: 6px;
+  background: #ffffff;
+  padding: 4px;
+  flex-shrink: 0;
+}
+
+.account-device-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.account-code-mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-title);
+  font-weight: 500;
+  color: var(--text-primary);
+  letter-spacing: 0.04em;
+}
+
+.account-sessions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0 8px;
+}
+
+.account-session-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--surface-slot);
+  border: 0.5px solid var(--divider);
+}
+
+.account-session-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.account-session-name {
+  font-size: var(--fs-sub);
+  color: var(--text-primary);
+}
+
+.account-session-sub {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--text-tertiary);
+}
+
 /* Local Analytics & Wrapped Stats View */
 .stats-stage {
   flex: 1;

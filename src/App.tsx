@@ -10,6 +10,8 @@ import {
 } from 'solid-js';
 import {
   api,
+  onAccountStatus,
+  onAccountSyncApplied,
   onCatalogUpdated,
   onClipboardUpdated,
   onFeedback,
@@ -24,6 +26,7 @@ import {
 } from './lib/ui';
 import { locale, localizeProjectedItem, setLanguagePref, t } from './lib/i18n';
 import type {
+  AccountStatus,
   CalcResult,
   ExecuteResponse,
   FallbackRow,
@@ -137,6 +140,7 @@ export default function App() {
     config_path: '~/.config/beck/config.toml',
   });
   const [syncStatus, setSyncStatus] = createSignal<SyncStatusSnapshot | null>(null);
+  const [accountStatus, setAccountStatus] = createSignal<AccountStatus | null>(null);
   const [permissions, setPermissions] = createSignal<SystemPermissionsStatus>({
     accessibility_trusted: false,
     event_tap_active: false,
@@ -932,13 +936,15 @@ export default function App() {
 
   const openSettingsView = async () => {
     try {
-      const [snap, sync, perms] = await Promise.all([
+      const [snap, sync, acct, perms] = await Promise.all([
         api.getSettings(),
         api.getSyncStatus(),
+        api.accountGetStatus().catch(() => null),
         api.getPermissionsStatus(),
       ]);
       setSettings(snap);
       setSyncStatus(sync);
+      if (acct) setAccountStatus(acct);
       setPermissions(perms);
     } catch {
       // keep current state
@@ -1636,6 +1642,25 @@ export default function App() {
       }
     });
 
+    const unAccountStatus = await onAccountStatus((status) => {
+      setAccountStatus(status);
+    });
+
+    const unAccountSyncApplied = await onAccountSyncApplied((changed) => {
+      if (changed) {
+        void api
+          .getSettings()
+          .then((snap) => {
+            setSettings(snap);
+            setLanguagePref(snap.language);
+            applyTheme(snap.theme);
+            applyLayoutSize(snap.layout_size);
+            applyFonts(snap.interface_font, snap.text_font);
+          })
+          .catch(() => {});
+      }
+    });
+
     // Bootstrap initial state
     let shouldRevealPanel = true;
     try {
@@ -1745,6 +1770,8 @@ export default function App() {
       unClipboard();
       unStream();
       unFeedback();
+      unAccountStatus();
+      unAccountSyncApplied();
     });
   });
 
@@ -2192,6 +2219,7 @@ export default function App() {
           <SettingsView
             settings={settings()}
             syncStatus={syncStatus()}
+            accountStatus={accountStatus()}
             permissions={permissions()}
             updateStatus={updater.status()}
             onUpdate={(patch) => void handleSettingsUpdate(patch)}
@@ -2199,6 +2227,8 @@ export default function App() {
             onSaveS3Credentials={(ak, sk) => handleSaveS3Credentials(ak, sk)}
             onSetupPassphrase={(pass) => handleSetupPassphrase(pass)}
             onTriggerSync={() => void handleTriggerSync()}
+            onAccountStatusChange={setAccountStatus}
+            onFeedback={showFeedback}
             onOpenConfigFile={() => void api.openConfigFile()}
             onCopyConfigPath={() => {
               void api

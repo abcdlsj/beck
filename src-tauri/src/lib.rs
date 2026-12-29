@@ -1,3 +1,4 @@
+mod account;
 mod state;
 mod updater;
 
@@ -1113,6 +1114,8 @@ pub fn run() {
         .init();
 
     let daemon = BeckDaemon::init().expect("failed to initialize beck daemon");
+    crate::account::ensure_windows_url_scheme_registered();
+    crate::account::process_startup_deep_links(&daemon.account, std::env::args().skip(1));
     let daemon_setup = Arc::clone(&daemon);
     let daemon_events = Arc::clone(&daemon);
     let daemon_blur = Arc::clone(&daemon);
@@ -1235,6 +1238,19 @@ pub fn run() {
             open_keyboard_shortcuts_settings,
             open_login_items_settings,
             complete_onboarding,
+            account::account_get_status,
+            account::account_connect_server,
+            account::account_disconnect_server,
+            account::account_sign_out,
+            account::account_start_browser_sign_in,
+            account::account_start_device_sign_in,
+            account::account_cancel_device_sign_in,
+            account::account_login_with_recovery_key,
+            account::account_unlock_with_recovery_key,
+            account::account_refresh_status,
+            account::account_revoke_session,
+            account::account_set_sync_paused,
+            account::account_sync_now,
         ])
         .on_window_event(move |window, event| {
             if let tauri::WindowEvent::Focused(false) = event {
@@ -1251,8 +1267,15 @@ pub fn run() {
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
     app.run(move |app_handle, event| {
-        if let tauri::RunEvent::Reopen { .. } = event {
-            daemon_events.show_panel(app_handle);
+        match event {
+            tauri::RunEvent::Reopen { .. } => {
+                daemon_events.show_panel(app_handle);
+            }
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            tauri::RunEvent::Opened { urls } => {
+                crate::account::handle_app_deep_links(&daemon_events, &urls);
+            }
+            _ => {}
         }
     });
 }
